@@ -38,6 +38,7 @@ type TelegramConversation struct {
 const (
 	telegramConfirmAction = "Подтвердить профиль"
 	telegramSupportAction = "Техподдержка"
+	telegramSwitchAction  = "Сменить профиль"
 	telegramSupportText   = "Чтобы отправить обращение, войдите на https://designer-svetlana.ru/account и нажмите «Обратная связь» в шапке. Сообщение получит технический администратор."
 )
 
@@ -103,23 +104,26 @@ func (endpoint *TelegramConversation) ProcessTelegramUpdate(ctx context.Context,
 			return reply(welcome+"\n\nСтатус привязки сейчас недоступен. Попробуйте открыть меню позже.", telegramSupportAction)
 		}
 		if connected {
-			return reply(welcome+"\n\nTelegram уже привязан к активному профилю.", telegramSupportAction)
+			return reply(welcome+"\n\nTelegram уже привязан к активному профилю.", telegramSupportAction, telegramSwitchAction)
 		}
 		return reply(welcome, telegramConfirmAction, telegramSupportAction)
-	case "/start register", "/start confirm", telegramConfirmAction, "/confirm":
+	case "/start register", "/start confirm", telegramConfirmAction, "/confirm", telegramSwitchAction, "/switch":
 		if endpoint.accounts != nil && (text == telegramConfirmAction || text == "/confirm") {
 			connected, err := endpoint.accounts.TelegramProfileConnected(ctx, message.Chat.ID)
 			if err != nil {
 				return reply("Статус привязки сейчас недоступен. Попробуйте позже.", telegramSupportAction)
 			}
 			if connected {
-				return reply("Telegram уже привязан к активному профилю.\n\n"+telegramSupportText, telegramSupportAction)
+				return reply("Telegram уже привязан к активному профилю.\n\n"+telegramSupportText, telegramSupportAction, telegramSwitchAction)
 			}
 		}
 		if endpoint.accounts == nil || endpoint.accounts.BeginTelegramConfirmation(ctx, message.Chat.ID, requestID) != nil {
 			return reply("Не удалось начать подтверждение. Попробуйте позже.", telegramSupportAction)
 		}
-		return reply("Введите логин, указанный при регистрации на designer-svetlana.ru:")
+		if text == telegramSwitchAction || text == "/switch" {
+			return reply("Введите логин профиля, который хотите подключить на designer-svetlana.ru. После проверки пароля Telegram будет привязан к этому профилю вместо предыдущего.")
+		}
+		return reply("Введите логин профиля на designer-svetlana.ru:")
 	}
 	if endpoint.accounts == nil {
 		return reply("Сервис подтверждения временно недоступен.\n\n"+telegramSupportText, telegramSupportAction)
@@ -143,7 +147,7 @@ func (endpoint *TelegramConversation) ProcessTelegramUpdate(ctx context.Context,
 		}
 		err := endpoint.accounts.CompleteTelegramConfirmation(ctx, message.Chat.ID, message.MessageID, message.From.Username, text, requestID)
 		if err == nil {
-			return reply("Профиль подтверждён. Telegram подключён к вашей учётной записи.", telegramSupportAction)
+			return reply("Профиль подтверждён. Telegram привязан к профилю, в который вы вошли.", telegramSupportAction, telegramSwitchAction)
 		}
 		var limited account.RateLimitError
 		if errors.As(err, &limited) {

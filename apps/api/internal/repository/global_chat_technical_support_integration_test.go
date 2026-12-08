@@ -233,6 +233,58 @@ func TestTechnicalReportsAggregateAndNotifyOnlyTechnicalAdministrator(t *testing
 	}
 }
 
+func TestTechnicalAdministratorTelegramRebindingMovesSubscriptionAndDelivery(t *testing.T) {
+	ctx := context.Background()
+	pool := newMigrationSchemaPool(t, "technical_recipient_rebind")
+	applyMigrationPaths(t, pool, migrationPaths(t))
+	store := NewPostgres(pool)
+	technicalID := seedCollaborationUser(t, pool, "technical.switch", "Технический", stringPointer("technical_admin"))
+	personalID := seedCollaborationUser(t, pool, "personal.switch", "Личный", stringPointer("super_admin"))
+	const oldChat, newChat int64 = 83001, 83002
+	bindTelegramRecipient(t, pool, technicalID, oldChat)
+	bindTelegramRecipient(t, pool, personalID, newChat)
+	now := time.Now().UTC()
+	if err := store.BeginTelegramAuth(ctx, account.TelegramAuthStart{ChatID: newChat, Flow: "registration_confirmation", RequestID: "technical-switch-start", StartedAt: now, ExpiresAt: now.Add(5 * time.Minute)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.AdvanceTelegramAuth(ctx, account.TelegramAuthAdvance{ChatID: newChat, CandidateUserID: &technicalID, Now: now}); err != nil {
+		t.Fatal(err)
+	}
+	completion := account.TelegramAuthCompletion{ChatID: newChat, MessageID: 1, UserID: technicalID, Now: now, RequestID: "technical-switch-complete"}
+	if err := store.CompleteTelegramAuth(ctx, completion); err != nil {
+		t.Fatalf("move technical administrator to the previously personal chat: %v", err)
+	}
+	if err := store.CompleteTelegramAuth(ctx, completion); !errors.Is(err, account.ErrInvalidToken) {
+		t.Fatalf("repeat confirmation: %v", err)
+	}
+	chatIDs, err := store.ActiveTelegramChatIDs(ctx)
+	if err != nil || len(chatIDs) != 1 || chatIDs[0] != newChat {
+		t.Fatalf("active subscriptions: %v, error: %v", chatIDs, err)
+	}
+	if connected, err := store.HasActiveTelegramBinding(ctx, oldChat); err != nil || connected {
+		t.Fatalf("previous technical chat still active: %v, error: %v", connected, err)
+	}
+	var boundUser string
+	if err := pool.QueryRow(ctx, `SELECT user_id::text FROM telegram_account_bindings WHERE chat_id=$1 AND revoked_at IS NULL`, newChat).Scan(&boundUser); err != nil || boundUser != technicalID {
+		t.Fatalf("active profile: %q, error: %v", boundUser, err)
+	}
+	cipher, err := account.NewPayloadCipher(bytes.Repeat([]byte{46}, 32), 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	support, err := technicalsupport.NewService(store, cipher, bytes.Repeat([]byte{47}, 32), 1, func() time.Time { return now })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := support.CreateFeedback(ctx, technicalsupport.Actor{UserID: personalID, Login: "personal.switch", FirstName: "Личный"}, technicalsupport.FeedbackRequest{Category: "suggestion", Message: "Проверка доставки обращения", Path: "/account", RequestID: "technical-switch-feedback"}); err != nil {
+		t.Fatal(err)
+	}
+	entry, found, err := store.ClaimTelegramAccountOutbox(ctx, now.Add(time.Minute))
+	if err != nil || !found || entry.ChatID != newChat || entry.MessageType != "technical.feedback" {
+		t.Fatalf("technical feedback: found=%v, chat=%d, type=%q, error=%v", found, entry.ChatID, entry.MessageType, err)
+	}
+}
+
 func accountServiceForCollaborationTest(t *testing.T, pool *pgxpool.Pool) (*account.Service, *Postgres) {
 	t.Helper()
 	store := NewPostgres(pool)
