@@ -53,6 +53,24 @@ describe("AccountNotificationCenter", () => {
     await waitFor(() => expect(screen.getByRole("status").textContent).toContain("Не удалось обновить уведомления"));
   });
 
+  it("closes the panel from the header action or Escape and returns keyboard focus", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(JSON.stringify({ items: [], unreadCount: 0 }), { status: 200 })));
+    render(<AccountNotificationCenter />);
+    const trigger = screen.getByRole("button", { name: "Уведомления" });
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    fireEvent.click(trigger);
+    const panel = screen.getByRole("dialog", { name: "Уведомления" });
+    expect(trigger.getAttribute("aria-controls")).toBe(panel.id);
+    const close = screen.getByRole("button", { name: "Закрыть уведомления" });
+    fireEvent.keyDown(close, { key: "Tab" });
+    fireEvent.click(close);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+    fireEvent.click(trigger);
+    fireEvent.keyDown(trigger, { key: "Escape" });
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
   it("announces a newly increased unread count after the initial refresh", async () => {
     const item = { body: "Событие", createdAt: "2026-09-30T10:00:00Z", eventType: "project.updated", href: "/account", id: "notification-1", projectId: "project-1", readAt: null, title: "Проект обновлён" };
     const fetchMock = vi.fn()

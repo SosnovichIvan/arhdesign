@@ -101,6 +101,7 @@ type Store interface {
 	BeginTelegramAuth(context.Context, TelegramAuthStart) error
 	AdvanceTelegramAuth(context.Context, TelegramAuthAdvance) error
 	TelegramAuthStep(context.Context, int64, time.Time) (string, error)
+	HasActiveTelegramBinding(context.Context, int64) (bool, error)
 	TelegramAuthAccount(context.Context, int64, time.Time) (LoginAccount, bool, error)
 	CompleteTelegramAuth(context.Context, TelegramAuthCompletion) error
 	RejectTelegramAuth(context.Context, TelegramAuthRejection) error
@@ -606,6 +607,15 @@ func (service *Service) TelegramConfirmationStep(ctx context.Context, chatID int
 		return "", ErrInvalidInput
 	}
 	return service.store.TelegramAuthStep(ctx, chatID, service.now().UTC())
+}
+
+func (service *Service) TelegramProfileConnected(ctx context.Context, chatID int64) (bool, error) {
+	if chatID == 0 {
+		return false, ErrInvalidInput
+	}
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	return service.store.HasActiveTelegramBinding(ctx, chatID)
 }
 
 func (service *Service) CompleteTelegramConfirmation(ctx context.Context, chatID, messageID int64, username, password, requestID string) error {

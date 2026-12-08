@@ -17,6 +17,8 @@ import (
 type telegramAccountAuthFake struct {
 	step                      string
 	beginErr, stepErr         error
+	connectedErr              error
+	connected                 bool
 	submitErr, completeErr    error
 	beginChat, submitChat     int64
 	completeChat, completeMsg int64
@@ -30,6 +32,9 @@ func (service *telegramAccountAuthFake) BeginTelegramConfirmation(_ context.Cont
 }
 func (service *telegramAccountAuthFake) TelegramConfirmationStep(context.Context, int64) (string, error) {
 	return service.step, service.stepErr
+}
+func (service *telegramAccountAuthFake) TelegramProfileConnected(context.Context, int64) (bool, error) {
+	return service.connected, service.connectedErr
 }
 func (service *telegramAccountAuthFake) SubmitTelegramLogin(_ context.Context, chatID int64, login string) error {
 	service.submitChat, service.login = chatID, login
@@ -158,7 +163,8 @@ func TestTelegramDialogFailureResponses(t *testing.T) {
 		accounts             *telegramAccountAuthFake
 	}{
 		{"start failure", "/start register", "Не удалось начать", &telegramAccountAuthFake{beginErr: errors.New("unavailable")}},
-		{"expired", "value", "не найдена или истекла", &telegramAccountAuthFake{stepErr: errors.New("expired")}},
+		{"expired", "value", "сессия истекла", &telegramAccountAuthFake{stepErr: account.ErrInvalidToken}},
+		{"step lookup failure", "value", "временно недоступен", &telegramAccountAuthFake{stepErr: errors.New("unavailable")}},
 		{"login failure", "sveta.design", "Сессия подтверждения истекла", &telegramAccountAuthFake{step: "awaiting_login", submitErr: errors.New("expired")}},
 		{"rate limit", "password", "Слишком много попыток", &telegramAccountAuthFake{step: "awaiting_password", completeErr: account.RateLimitError{RetryAfter: time.Minute}}},
 		{"unknown state", "value", "Сессия подтверждения недоступна", &telegramAccountAuthFake{step: "unexpected"}},
@@ -186,5 +192,44 @@ func TestTelegramDialogFailureResponses(t *testing.T) {
 	NewTelegramWebhook("webhook-secret", nil, nil).ServeHTTP(nilService, message("hello", 60))
 	if !strings.Contains(telegramResponse(t, nilService)["text"].(string), "временно недоступен") {
 		t.Fatalf("body=%s", nilService.Body.String())
+	}
+}
+
+func TestTelegramSupportMenuAndConnectedProfile(t *testing.T) {
+	for _, test := range []struct {
+		command       string
+		connected     bool
+		connectionErr error
+		wantText      string
+		wantConfirm   bool
+	}{
+		{"/start", false, nil, "Обратная связь", true},
+		{"/start", true, nil, "уже привязан", false},
+		{"/menu", false, errors.New("db unavailable"), "Статус привязки сейчас недоступен", false},
+		{"Подтвердить профиль", true, nil, "уже привязан", false},
+		{"/confirm", false, errors.New("db unavailable"), "Статус привязки сейчас недоступен", false},
+		{"/help", false, nil, "https://designer-svetlana.ru/account", false},
+		{"/support", false, nil, "Обратная связь", false},
+		{"/start support", false, nil, "Обратная связь", false},
+		{"Техподдержка", true, nil, "Обратная связь", false},
+	} {
+		accounts := &telegramAccountAuthFake{connected: test.connected, connectedErr: test.connectionErr, step: "awaiting_password"}
+		response := httptest.NewRecorder()
+		NewTelegramWebhook("webhook-secret", accounts, nil).ServeHTTP(response, telegramRequest(fmt.Sprintf(
+			`{"message":{"message_id":50,"text":%q,"chat":{"id":77,"type":"private"},"from":{}}}`, test.command,
+		)))
+		payload := telegramResponse(t, response)
+		if !strings.Contains(payload["text"].(string), test.wantText) || accounts.beginChat != 0 || accounts.completeChat != 0 {
+			t.Fatalf("%q entered the wrong flow: %s", test.command, response.Body.String())
+		}
+		keyboard, _ := json.Marshal(payload["reply_markup"])
+		if !strings.Contains(string(keyboard), "Техподдержка") || strings.Contains(string(keyboard), "Подтвердить профиль") != test.wantConfirm {
+			t.Fatalf("%q keyboard: %s", test.command, keyboard)
+		}
+	}
+	response := httptest.NewRecorder()
+	NewTelegramWebhook("webhook-secret", nil, nil).ServeHTTP(response, telegramRequest(`{"message":{"message_id":50,"text":"/start","chat":{"id":77,"type":"private"}}}`))
+	if !strings.Contains(response.Body.String(), "Техподдержка") {
+		t.Fatalf("support unavailable with account feature disabled: %s", response.Body.String())
 	}
 }
