@@ -648,6 +648,21 @@ func (repository *Postgres) TelegramAuthStep(ctx context.Context, chatID int64, 
 	return step, nil
 }
 
+func (repository *Postgres) HasActiveTelegramBinding(ctx context.Context, chatID int64) (bool, error) {
+	var connected bool
+	err := repository.pool.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT 1 FROM telegram_account_bindings binding
+			JOIN users ON users.id=binding.user_id AND users.status='active'
+			WHERE binding.chat_id=$1 AND binding.revoked_at IS NULL
+		)
+	`, chatID).Scan(&connected)
+	if err != nil {
+		return false, fmt.Errorf("check active Telegram binding: %w", err)
+	}
+	return connected, nil
+}
+
 func (repository *Postgres) TelegramAuthAccount(ctx context.Context, chatID int64, now time.Time) (account.LoginAccount, bool, error) {
 	var candidateID *string
 	err := repository.pool.QueryRow(ctx, `

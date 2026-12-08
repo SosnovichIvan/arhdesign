@@ -175,6 +175,9 @@ func (store *fakeAccountStore) AdvanceTelegramAuth(_ context.Context, advance Te
 func (store *fakeAccountStore) TelegramAuthStep(context.Context, int64, time.Time) (string, error) {
 	return store.telegramStep, store.telegramAuthErr
 }
+func (store *fakeAccountStore) HasActiveTelegramBinding(context.Context, int64) (bool, error) {
+	return store.telegramFound, store.telegramAuthErr
+}
 func (store *fakeAccountStore) TelegramAuthAccount(context.Context, int64, time.Time) (LoginAccount, bool, error) {
 	return store.telegramAccount, store.telegramFound, store.telegramAuthErr
 }

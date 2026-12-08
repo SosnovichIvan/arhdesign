@@ -130,7 +130,11 @@ func main() {
 	}
 	if configuration.TelegramBotToken != "" && retentionStore != nil {
 		telegramClient := notification.NewTelegram(configuration.TelegramBotToken, "", telegramHTTPClient)
-		conversation := handler.NewTelegramConversation(accountService, telegramClient)
+		var telegramAccounts handler.TelegramAccountAuth
+		if accountService != nil {
+			telegramAccounts = accountService
+		}
+		conversation := handler.NewTelegramConversation(telegramAccounts, telegramClient)
 		if configuration.TelegramUpdateMode == "webhook" {
 			mux.Handle("POST /api/telegram/webhook", handler.NewTelegramWebhookWithConversation(configuration.TelegramWebhookSecret, conversation))
 		} else {

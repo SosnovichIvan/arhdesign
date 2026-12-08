@@ -48,7 +48,7 @@ type pollingProcessor struct{ updates []TelegramUpdate }
 
 func (processor *pollingProcessor) ProcessTelegramUpdate(_ context.Context, update TelegramUpdate) TelegramReply {
 	processor.updates = append(processor.updates, update)
-	return TelegramReply{ChatID: update.Message.Chat.ID, Text: "Добро пожаловать", Action: "Подписаться"}
+	return TelegramReply{ChatID: update.Message.Chat.ID, Text: "Добро пожаловать", Actions: []string{"Подписаться", "Техподдержка"}}
 }
 
 type pollingProcessorFunc func(context.Context, TelegramUpdate) TelegramReply
@@ -74,7 +74,7 @@ func TestTelegramPollerDeletesWebhookProcessesUpdateAndReplies(t *testing.T) {
 	if len(client.paths) != 3 || !strings.HasSuffix(client.paths[0], "/deleteWebhook") || !strings.HasSuffix(client.paths[1], "/getUpdates") || !strings.HasSuffix(client.paths[2], "/sendMessage") {
 		t.Fatalf("unexpected Telegram call sequence: %#v", client.paths)
 	}
-	if !strings.Contains(client.bodies[0], `"drop_pending_updates":false`) || !strings.Contains(client.bodies[2], "Подписаться") {
+	if !strings.Contains(client.bodies[0], `"drop_pending_updates":false`) || !strings.Contains(client.bodies[2], `"keyboard":[["Подписаться"],["Техподдержка"]]`) {
 		t.Fatalf("unexpected request bodies: %#v", client.bodies)
 	}
 }

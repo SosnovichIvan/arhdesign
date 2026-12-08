@@ -29,7 +29,10 @@ func TestReleaseNotesRequireAnAuthenticatedAccount(t *testing.T) {
 	if response.Code != http.StatusOK || response.Header().Get("Cache-Control") != "private, no-store" || len(response.Header().Get("X-Release-Notes-Revision")) != 64 || json.Unmarshal(response.Body.Bytes(), &notes) != nil {
 		t.Fatalf("release notes response status = %d", response.Code)
 	}
-	if len(notes) == 0 || notes[0].Version != "1.0.19" || len(notes[0].Added) == 0 || len(notes[0].Fixed) < 2 || notes[0].Fixed[0].Source != "Артемий (@Artemy)" || notes[0].Fixed[1].Source != "Артемий (@Artemy)" {
+	if len(notes) < 2 || notes[0].Version != "1.0.20" || len(notes[0].Added) == 0 || len(notes[0].Fixed) < 2 {
+		t.Fatal("expected the latest release with its improvements and fixes")
+	}
+	if notes[1].Version != "1.0.19" || len(notes[1].Fixed) < 2 || notes[1].Fixed[0].Source != "Артемий (@Artemy)" || notes[1].Fixed[1].Source != "Артемий (@Artemy)" {
 		t.Fatal("expected a versioned, attributed release note")
 	}
 }
