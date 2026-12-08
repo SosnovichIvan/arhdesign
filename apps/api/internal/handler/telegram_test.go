@@ -226,10 +226,28 @@ func TestTelegramSupportMenuAndConnectedProfile(t *testing.T) {
 		if !strings.Contains(string(keyboard), "Техподдержка") || strings.Contains(string(keyboard), "Подтвердить профиль") != test.wantConfirm {
 			t.Fatalf("%q keyboard: %s", test.command, keyboard)
 		}
+		wantSwitch := test.connected && (test.command == "/start" || test.command == "Подтвердить профиль")
+		if strings.Contains(string(keyboard), "Сменить профиль") != wantSwitch {
+			t.Fatalf("%q profile switch availability: %s", test.command, keyboard)
+		}
 	}
 	response := httptest.NewRecorder()
 	NewTelegramWebhook("webhook-secret", nil, nil).ServeHTTP(response, telegramRequest(`{"message":{"message_id":50,"text":"/start","chat":{"id":77,"type":"private"}}}`))
 	if !strings.Contains(response.Body.String(), "Техподдержка") {
 		t.Fatalf("support unavailable with account feature disabled: %s", response.Body.String())
+	}
+}
+
+func TestTelegramSwitchStartsExplicitConfirmationForConnectedChat(t *testing.T) {
+	for _, command := range []string{"Сменить профиль", "/switch"} {
+		accounts := &telegramAccountAuthFake{connected: true, step: "awaiting_password"}
+		response := httptest.NewRecorder()
+		NewTelegramWebhook("webhook-secret", accounts, nil).ServeHTTP(response, telegramRequest(fmt.Sprintf(
+			`{"message":{"message_id":50,"text":%q,"chat":{"id":77,"type":"private"},"from":{}}}`, command,
+		)))
+		text := telegramResponse(t, response)["text"].(string)
+		if accounts.beginChat != 77 || accounts.completeChat != 0 || !strings.Contains(text, "вместо предыдущего") {
+			t.Fatalf("%q should start confirmation and explain the replacement: %s", command, text)
+		}
 	}
 }

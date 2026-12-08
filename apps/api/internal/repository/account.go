@@ -732,6 +732,13 @@ func (repository *Postgres) CompleteTelegramAuth(ctx context.Context, completion
 	if _, err = tx.Exec(ctx, `UPDATE telegram_account_bindings SET revoked_at=$3,revoke_reason='replaced',version=version+1 WHERE revoked_at IS NULL AND (user_id=$1 OR chat_id=$2)`, completion.UserID, completion.ChatID, completion.Now); err != nil {
 		return fmt.Errorf("revoke prior Telegram account binding: %w", err)
 	}
+	if _, err = tx.Exec(ctx, `
+		UPDATE telegram_subscribers
+		SET unsubscribed_at=$3,updated_at=$3,version=version+1
+		WHERE unsubscribed_at IS NULL AND (user_id=$1 OR chat_id=$2)
+	`, completion.UserID, completion.ChatID, completion.Now); err != nil {
+		return fmt.Errorf("deactivate replaced Telegram subscriptions: %w", err)
+	}
 	if _, err = tx.Exec(ctx, `INSERT INTO telegram_account_bindings (user_id,chat_id,chat_username,verified_at) VALUES ($1,$2,NULLIF($3,''),$4)`, completion.UserID, completion.ChatID, completion.ChatUsername, completion.Now); err != nil {
 		return fmt.Errorf("bind Telegram account chat: %w", err)
 	}
