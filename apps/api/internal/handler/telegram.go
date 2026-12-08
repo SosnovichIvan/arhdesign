@@ -16,6 +16,7 @@ import (
 type TelegramAccountAuth interface {
 	BeginTelegramConfirmation(context.Context, int64, string) error
 	TelegramConfirmationStep(context.Context, int64) (string, error)
+	TelegramProfileConnected(context.Context, int64) (bool, error)
 	SubmitTelegramLogin(context.Context, int64, string) error
 	CompleteTelegramConfirmation(context.Context, int64, int64, string, string, string) error
 }
@@ -33,6 +34,12 @@ type TelegramConversation struct {
 	accounts TelegramAccountAuth
 	deleter  TelegramMessageDeleter
 }
+
+const (
+	telegramConfirmAction = "Подтвердить профиль"
+	telegramSupportAction = "Техподдержка"
+	telegramSupportText   = "Чтобы отправить обращение, войдите на https://designer-svetlana.ru/account и нажмите «Обратная связь» в шапке. Сообщение получит технический администратор."
+)
 
 func NewTelegramConversation(accounts TelegramAccountAuth, deleter TelegramMessageDeleter) *TelegramConversation {
 	return &TelegramConversation{accounts: accounts, deleter: deleter}
@@ -75,51 +82,76 @@ func (endpoint *TelegramConversation) ProcessTelegramUpdate(ctx context.Context,
 	message := update.Message
 	text := strings.TrimSpace(message.Text)
 	requestID := fmt.Sprintf("telegram-%d-%d", message.Chat.ID, message.MessageID)
-	reply := func(text, action string) notification.TelegramReply {
-		return notification.TelegramReply{ChatID: message.Chat.ID, Text: text, Action: action}
+	reply := func(text string, actions ...string) notification.TelegramReply {
+		return notification.TelegramReply{ChatID: message.Chat.ID, Text: text, Actions: actions}
 	}
 
-	if text == "/start register" || text == "/start confirm" || text == "Подтвердить профиль" || text == "/confirm" {
-		if endpoint.accounts == nil || endpoint.accounts.BeginTelegramConfirmation(ctx, message.Chat.ID, requestID) != nil {
-			return reply("Не удалось начать подтверждение. Попробуйте позже.", "")
-		}
-		return reply("Введите логин, указанный при регистрации на designer-svetlana.ru:", "")
-	}
-	if text == "/start" || text == "/menu" {
+	switch text {
+	case "/help", "/support", "/start support", telegramSupportAction:
+		return reply(telegramSupportText, telegramSupportAction)
+	case "/start", "/menu":
 		welcome := "Добро пожаловать"
 		if firstName := telegramFirstName(message.From.FirstName); firstName != "" {
 			welcome += " " + firstName
 		}
-		return reply(welcome+"\n\nЭто бот личного кабинета Светланы Полисмаковой. Здесь можно подтвердить профиль и получать уведомления о событиях, которые относятся к вашим проектам.", "Подтвердить профиль")
+		welcome += "\n\nЭто бот личного кабинета Светланы Полисмаковой.\n\n" + telegramSupportText
+		if endpoint.accounts == nil {
+			return reply(welcome, telegramSupportAction)
+		}
+		connected, err := endpoint.accounts.TelegramProfileConnected(ctx, message.Chat.ID)
+		if err != nil {
+			return reply(welcome+"\n\nСтатус привязки сейчас недоступен. Попробуйте открыть меню позже.", telegramSupportAction)
+		}
+		if connected {
+			return reply(welcome+"\n\nTelegram уже привязан к активному профилю.", telegramSupportAction)
+		}
+		return reply(welcome, telegramConfirmAction, telegramSupportAction)
+	case "/start register", "/start confirm", telegramConfirmAction, "/confirm":
+		if endpoint.accounts != nil && (text == telegramConfirmAction || text == "/confirm") {
+			connected, err := endpoint.accounts.TelegramProfileConnected(ctx, message.Chat.ID)
+			if err != nil {
+				return reply("Статус привязки сейчас недоступен. Попробуйте позже.", telegramSupportAction)
+			}
+			if connected {
+				return reply("Telegram уже привязан к активному профилю.\n\n"+telegramSupportText, telegramSupportAction)
+			}
+		}
+		if endpoint.accounts == nil || endpoint.accounts.BeginTelegramConfirmation(ctx, message.Chat.ID, requestID) != nil {
+			return reply("Не удалось начать подтверждение. Попробуйте позже.", telegramSupportAction)
+		}
+		return reply("Введите логин, указанный при регистрации на designer-svetlana.ru:")
 	}
 	if endpoint.accounts == nil {
-		return reply("Сервис подтверждения временно недоступен.", "Подтвердить профиль")
+		return reply("Сервис подтверждения временно недоступен.\n\n"+telegramSupportText, telegramSupportAction)
 	}
 	step, err := endpoint.accounts.TelegramConfirmationStep(ctx, message.Chat.ID)
+	if errors.Is(err, account.ErrInvalidToken) {
+		return reply(telegramSupportText+"\n\nЕсли вы начали подтверждение профиля, но сессия истекла, используйте /confirm.", telegramSupportAction)
+	}
 	if err != nil {
-		return reply("Сессия подтверждения не найдена или истекла. Запустите подтверждение снова.", "Подтвердить профиль")
+		return reply("Сервис подтверждения временно недоступен.\n\n"+telegramSupportText, telegramSupportAction)
 	}
 	switch step {
 	case "awaiting_login":
 		if err := endpoint.accounts.SubmitTelegramLogin(ctx, message.Chat.ID, text); err != nil {
-			return reply("Сессия подтверждения истекла. Запустите подтверждение снова.", "Подтвердить профиль")
+			return reply("Сессия подтверждения истекла. Запустите подтверждение снова.", telegramConfirmAction, telegramSupportAction)
 		}
-		return reply("Введите пароль. Сообщение с паролем будет удалено сразу после проверки:", "")
+		return reply("Введите пароль. Сообщение с паролем будет удалено сразу после проверки:")
 	case "awaiting_password":
 		if endpoint.deleter != nil {
 			_ = endpoint.deleter.DeleteMessage(ctx, message.Chat.ID, message.MessageID)
 		}
 		err := endpoint.accounts.CompleteTelegramConfirmation(ctx, message.Chat.ID, message.MessageID, message.From.Username, text, requestID)
 		if err == nil {
-			return reply("Профиль подтверждён. Telegram подключён к вашей учётной записи.", "")
+			return reply("Профиль подтверждён. Telegram подключён к вашей учётной записи.", telegramSupportAction)
 		}
 		var limited account.RateLimitError
 		if errors.As(err, &limited) {
-			return reply("Слишком много попыток. Повторите позже.", "Подтвердить профиль")
+			return reply("Слишком много попыток. Повторите позже.", telegramConfirmAction, telegramSupportAction)
 		}
-		return reply("Не удалось подтвердить профиль. Проверьте логин и пароль и начните заново.", "Подтвердить профиль")
+		return reply("Не удалось подтвердить профиль. Проверьте логин и пароль и начните заново.", telegramConfirmAction, telegramSupportAction)
 	default:
-		return reply("Сессия подтверждения недоступна. Запустите подтверждение снова.", "Подтвердить профиль")
+		return reply("Сессия подтверждения недоступна. Запустите подтверждение снова.", telegramConfirmAction, telegramSupportAction)
 	}
 }
 
@@ -133,8 +165,10 @@ func telegramFirstName(value string) string {
 
 func writeTelegramWebhookReply(writer http.ResponseWriter, reply notification.TelegramReply) {
 	payload := map[string]any{"method": "sendMessage", "chat_id": reply.ChatID, "text": reply.Text}
-	if reply.Action != "" {
-		payload["reply_markup"] = map[string]any{"keyboard": [][]string{{reply.Action}}, "resize_keyboard": true, "is_persistent": true}
+	if len(reply.Actions) > 0 {
+		keyboard := notification.TelegramReplyKeyboard(reply.Actions)
+		keyboard["is_persistent"] = true
+		payload["reply_markup"] = keyboard
 	}
 	writer.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(writer).Encode(payload)

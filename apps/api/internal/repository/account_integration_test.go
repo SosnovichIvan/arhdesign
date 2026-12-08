@@ -223,6 +223,9 @@ func TestTelegramAccountConfirmationActivatesAndBindsAtomically(t *testing.T) {
 	if _, err = service.TelegramConfirmationStep(context.Background(), 9001); !errors.Is(err, account.ErrInvalidToken) {
 		t.Fatalf("consumed Telegram dialog error=%v", err)
 	}
+	if connected, statusErr := service.TelegramProfileConnected(context.Background(), 9001); statusErr != nil || !connected {
+		t.Fatalf("confirmed Telegram chat connected=%v error=%v", connected, statusErr)
+	}
 
 	var confirmedUserID string
 	if err = pool.QueryRow(context.Background(), `SELECT id::text FROM users WHERE login_normalized='telegram.user'`).Scan(&confirmedUserID); err != nil {
@@ -257,6 +260,12 @@ func TestTelegramAccountConfirmationActivatesAndBindsAtomically(t *testing.T) {
 	}
 	if successes != 1 || consumed != 1 {
 		t.Fatalf("concurrent Telegram completion successes=%d consumed=%d, want 1/1", successes, consumed)
+	}
+	if connected, statusErr := service.TelegramProfileConnected(context.Background(), 9001); statusErr != nil || connected {
+		t.Fatalf("revoked Telegram chat connected=%v error=%v", connected, statusErr)
+	}
+	if connected, statusErr := service.TelegramProfileConnected(context.Background(), 9003); statusErr != nil || !connected {
+		t.Fatalf("replacement Telegram chat connected=%v error=%v", connected, statusErr)
 	}
 
 	if err = store.BeginTelegramAuth(context.Background(), account.TelegramAuthStart{ChatID: 9004, Flow: "registration_confirmation", RequestID: "telegram-expired-start", StartedAt: now.Add(-6 * time.Minute), ExpiresAt: now.Add(-time.Minute)}); err != nil {
@@ -415,6 +424,7 @@ func TestTelegramRepositoryReportsClosedDatabaseErrors(t *testing.T) {
 		}},
 		{"advance auth", func() error { return store.AdvanceTelegramAuth(ctx, account.TelegramAuthAdvance{ChatID: 1, Now: now}) }},
 		{"load step", func() error { _, err := store.TelegramAuthStep(ctx, 1, now); return err }},
+		{"check binding", func() error { _, err := store.HasActiveTelegramBinding(ctx, 1); return err }},
 		{"load account", func() error { _, _, err := store.TelegramAuthAccount(ctx, 1, now); return err }},
 		{"complete auth", func() error {
 			return store.CompleteTelegramAuth(ctx, account.TelegramAuthCompletion{ChatID: 1, MessageID: 1, UserID: "user", Now: now, RequestID: "request-closed"})

@@ -74,3 +74,35 @@ test("R1 remains operable at 200% zoom equivalent and reduced motion", async ({ 
   const horizontalOverflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
   expect(horizontalOverflow).toBeLessThanOrEqual(1);
 });
+
+test("keeps the notification panel and its actions within the viewport", async ({ page }) => {
+  await mockAccountApi(page, "dark");
+  await page.route((url) => url.pathname === "/api/v1/notifications", (route) => route.fulfill({ json: {
+    unreadCount: 12, hasMore: false, nextCursor: null,
+    items: Array.from({ length: 12 }, (_, index) => ({
+      id: `notification-${index}`, body: "В проекте появились изменения", createdAt: "2026-12-08T10:00:00Z",
+      eventType: "project.updated", href: "/account", projectId: "project-1", readAt: null, title: `Событие ${index + 1}`,
+    })),
+  } }));
+  for (const [width, height] of [[320, 568], [390, 844], [667, 375], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto("/account");
+    const trigger = page.getByRole("button", { name: /Уведомления, непрочитанных/ });
+    await trigger.click();
+    const panel = page.getByRole("dialog", { name: "Уведомления" });
+    await expect(panel).toBeVisible();
+    const bounds = await panel.boundingBox();
+    expect(bounds).not.toBeNull();
+    expect(bounds!.x).toBeGreaterThanOrEqual(0);
+    expect(bounds!.x + bounds!.width).toBeLessThanOrEqual(width);
+    expect(bounds!.y).toBeGreaterThanOrEqual(0);
+    expect(bounds!.y + bounds!.height).toBeLessThanOrEqual(height);
+    await expect(panel.getByRole("button", { name: "Прочитать все" })).toBeVisible();
+    const lastNotification = panel.getByRole("link", { name: /Событие 12/ });
+    await lastNotification.scrollIntoViewIfNeeded();
+    await expect(lastNotification).toBeInViewport();
+    await page.keyboard.press("Escape");
+    await expect(panel).toBeHidden();
+    await expect(trigger).toBeFocused();
+  }
+});

@@ -28,9 +28,9 @@ type TelegramUpdate struct {
 }
 
 type TelegramReply struct {
-	ChatID int64
-	Text   string
-	Action string
+	ChatID  int64
+	Text    string
+	Actions []string
 }
 
 type TelegramUpdateProcessor interface {
@@ -90,7 +90,7 @@ func (poller *TelegramPoller) Run(ctx context.Context) {
 		for _, update := range updates {
 			reply := poller.processor.ProcessTelegramUpdate(ctx, update)
 			if reply.Text != "" {
-				if err := poller.sender.SendAction(ctx, reply.ChatID, reply.Text, reply.Action); err != nil {
+				if err := poller.sender.SendAction(ctx, reply.ChatID, reply.Text, reply.Actions...); err != nil {
 					poller.logger.Warn("Telegram polling response failed", "error_class", "telegram_proxy")
 				}
 			}

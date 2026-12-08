@@ -123,6 +123,9 @@ func (store *endpointAccountStore) AdvanceTelegramAuth(context.Context, account.
 func (store *endpointAccountStore) TelegramAuthStep(context.Context, int64, time.Time) (string, error) {
 	return "", account.ErrInvalidToken
 }
+func (store *endpointAccountStore) HasActiveTelegramBinding(context.Context, int64) (bool, error) {
+	return false, nil
+}
 func (store *endpointAccountStore) TelegramAuthAccount(context.Context, int64, time.Time) (account.LoginAccount, bool, error) {
 	return account.LoginAccount{}, false, nil
 }

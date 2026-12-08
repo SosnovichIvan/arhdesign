@@ -50,7 +50,7 @@ func (adapter TelegramSubscribers) Send(ctx context.Context, submission Submissi
 	}
 	for _, chatID := range chatIDs {
 		telegram := Telegram{authorization: adapter.authorization, chatID: fmt.Sprint(chatID), client: adapter.client, url: adapter.url}
-		messageID, err := telegram.send(ctx, telegram.chatID, "Новая заявка с сайта\n"+formatSubmission(submission), "")
+		messageID, err := telegram.send(ctx, telegram.chatID, "Новая заявка с сайта\n"+formatSubmission(submission))
 		if err != nil {
 			return err
 		}
@@ -73,31 +73,37 @@ func NewTelegramViaRelay(relayURL, relaySecret string, client HTTPClient) Telegr
 func (Telegram) Name() string { return "telegram" }
 
 func (adapter Telegram) Send(ctx context.Context, submission Submission) error {
-	_, err := adapter.send(ctx, adapter.chatID, "Новая заявка с сайта\n"+formatSubmission(submission), "")
+	_, err := adapter.send(ctx, adapter.chatID, "Новая заявка с сайта\n"+formatSubmission(submission))
 	return err
 }
 
 func (adapter Telegram) SendMessage(ctx context.Context, chatID int64, text string, menu, active bool) error {
-	action := ""
-	if menu {
-		action = "Подписаться"
-		if active {
-			action = "Отписаться"
-		}
+	if !menu {
+		return adapter.SendAction(ctx, chatID, text)
 	}
-	_, err := adapter.send(ctx, fmt.Sprint(chatID), text, action)
+	if active {
+		return adapter.SendAction(ctx, chatID, text, "Отписаться")
+	}
+	return adapter.SendAction(ctx, chatID, text, "Подписаться")
+}
+
+func (adapter Telegram) SendAction(ctx context.Context, chatID int64, text string, actions ...string) error {
+	_, err := adapter.send(ctx, fmt.Sprint(chatID), text, actions...)
 	return err
 }
 
-func (adapter Telegram) SendAction(ctx context.Context, chatID int64, text, action string) error {
-	_, err := adapter.send(ctx, fmt.Sprint(chatID), text, action)
-	return err
+func TelegramReplyKeyboard(actions []string) map[string]any {
+	rows := make([][]string, 0, len(actions))
+	for _, action := range actions {
+		rows = append(rows, []string{action})
+	}
+	return map[string]any{"keyboard": rows, "resize_keyboard": true}
 }
 
-func (adapter Telegram) send(ctx context.Context, chatID, text, action string) (int64, error) {
+func (adapter Telegram) send(ctx context.Context, chatID, text string, actions ...string) (int64, error) {
 	payload := map[string]any{"chat_id": chatID, "text": text}
-	if action != "" {
-		payload["reply_markup"] = map[string]any{"keyboard": [][]string{{action}}, "resize_keyboard": true}
+	if len(actions) > 0 {
+		payload["reply_markup"] = TelegramReplyKeyboard(actions)
 	}
 	body, err := json.Marshal(payload)
 	if err != nil {
