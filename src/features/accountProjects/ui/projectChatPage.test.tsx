@@ -166,9 +166,11 @@ describe("ProjectChatPage",()=>{
       if (url.includes("/chats/chat-1?")) { conversationLoads += 1; return json(page(conversationLoads === 1 ? [firstMessage] : [firstMessage, ownMessage, second, third])); }
       return json(project);
     });
+    const addEventListener = vi.spyOn(window, "addEventListener");
     vi.stubGlobal("fetch", fetchMock);
     render(<ProjectChatPage projectId="project-1" />);
     await screen.findByText("Проверила планировку");
+    await waitFor(() => expect(addEventListener.mock.calls.some(([type]) => type === "focus")).toBe(true));
     fireEvent(window, new Event("focus"));
     expect(await screen.findByText("Новое сообщение")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain("В чат пришло новых сообщений: 2");
