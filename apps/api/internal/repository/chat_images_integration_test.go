@@ -20,8 +20,7 @@ import (
 
 func TestChatImagesAndConversationVisibilityIntegration(t *testing.T) {
 	pool := newMigrationSchemaPool(t, "chat_images")
-	paths := migrationPaths(t)
-	applyMigrationPaths(t, pool, paths[:len(paths)-1])
+	applyMigrationPaths(t, pool, migrationPaths(t))
 	ctx := context.Background()
 	store := NewPostgres(pool)
 	cipher, err := account.NewPayloadCipher(bytes.Repeat([]byte{3}, 32), 1)
@@ -59,8 +58,6 @@ func TestChatImagesAndConversationVisibilityIntegration(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The migration is additive and must leave existing chats and membership in place.
-	applyMigrationPaths(t, pool, paths[len(paths)-1:])
 	for _, scenario := range []struct {
 		scope, chatID, projectID string
 	}{

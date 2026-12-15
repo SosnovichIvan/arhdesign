@@ -60,6 +60,7 @@ output-options:
     - openProjectContextChat
     - getProjectContextChat
     - createProjectContextChatMessage
+    - setProjectChatMessagePin
     - listProjectDocuments
     - uploadProjectDocument
     - downloadProjectDocument

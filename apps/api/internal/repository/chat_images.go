@@ -97,6 +97,17 @@ func (repository *Postgres) StoreChatImage(ctx context.Context, access chatimage
 		return chatimage.Image{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	value, err := storeChatImage(ctx, tx, access, upload)
+	if err != nil {
+		return chatimage.Image{}, err
+	}
+	if err = tx.Commit(ctx); err != nil {
+		return chatimage.Image{}, fmt.Errorf("commit chat image upload: %w", err)
+	}
+	return value, nil
+}
+
+func storeChatImage(ctx context.Context, tx pgx.Tx, access chatimage.Access, upload chatimage.Upload) (chatimage.Image, error) {
 	value, err := scanChatImage(tx.QueryRow(ctx, `
 		INSERT INTO chat_images(id,scope,chat_id,uploader_user_id,name,media_type,size_bytes,width,height,content_hash,content)
 		VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(id) DO NOTHING
@@ -116,9 +127,6 @@ func (repository *Postgres) StoreChatImage(ctx context.Context, access chatimage
 	}
 	if err != nil {
 		return chatimage.Image{}, fmt.Errorf("store chat image: %w", err)
-	}
-	if err = tx.Commit(ctx); err != nil {
-		return chatimage.Image{}, fmt.Errorf("commit chat image upload: %w", err)
 	}
 	return value, nil
 }

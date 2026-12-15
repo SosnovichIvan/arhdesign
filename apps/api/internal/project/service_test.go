@@ -21,6 +21,7 @@ func (cipher *fakeCipher) Encrypt(plaintext []byte, messageType string) ([]byte,
 }
 
 type fakeStore struct {
+	pinCommand       PinChatMessageCommand
 	createCommand    CreateCommand
 	createView       View
 	createErr        error
@@ -1082,3 +1083,8 @@ func TestNewServiceRejectsInvalidDependencies(t *testing.T) {
 }
 
 func stringPointer(value string) *string { return &value }
+
+func (store *fakeStore) SetProjectChatMessagePin(_ context.Context, command PinChatMessageCommand) error {
+	store.pinCommand = command
+	return nil
+}

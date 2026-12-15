@@ -4,13 +4,20 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, expect, it, vi } from "vitest";
 
 import { ChatImages } from "./chatImages";
-import type { ChatImage } from "../api/chatImages";
+import { isChatImageFile, type ChatImage } from "../api/chatImages";
 
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
 });
 
+it("checks file names, browser mime hints, and both size boundaries", () => {
+  expect(isChatImageFile(new File(["x"], "План.PNG"))).toBe(true);
+  expect(isChatImageFile(new File(["x"], "План.txt", { type: "image/png" }))).toBe(false);
+  expect(isChatImageFile(new File([], "План.png", { type: "image/png" }))).toBe(false);
+  expect(isChatImageFile(new File([new Uint8Array(10 * 1024 * 1024)], "План.jpeg", { type: "image/jpeg" }))).toBe(true);
+  expect(isChatImageFile(new File([new Uint8Array(10 * 1024 * 1024 + 1)], "План.gif", { type: "image/gif" }))).toBe(false);
+});
 it("loads private images with retries, previews, uploads, pins, and deletes", async () => {
   const kitchen: ChatImage = { id: "image-1", name: "Кухня.png", width: 64, height: 32, pinned: false, canDelete: true };
   const second = { ...kitchen, id: "image-2", name: "Схема.png", canDelete: false };

@@ -5,6 +5,8 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/SosnovichIvan/arhdesign/apps/api/internal/chatimage"
+
 	"github.com/SosnovichIvan/arhdesign/apps/api/internal/project"
 	"github.com/jackc/pgx/v5"
 )
@@ -20,7 +22,7 @@ func (repository *Postgres) ListProjectChat(ctx context.Context, query project.C
 		    EXISTS (SELECT 1 FROM project_memberships membership WHERE membership.project_id=chat.project_id AND membership.user_id=$2 AND membership.revoked_at IS NULL)
 		    AND EXISTS (SELECT 1 FROM chat_memberships membership WHERE membership.chat_id=chat.id AND membership.user_id=$2 AND membership.removed_at IS NULL)
 		  ))
-		ORDER BY chat.created_at,chat.id LIMIT 1
+		ORDER BY chat.is_general DESC,chat.created_at,chat.id LIMIT 1
 	`, query.ProjectID, query.UserID, query.SuperAdmin).Scan(&page.ChatID, &page.ProjectID)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return project.ProjectChatPage{}, project.ErrNotFound
@@ -29,59 +31,8 @@ func (repository *Postgres) ListProjectChat(ctx context.Context, query project.C
 		return project.ProjectChatPage{}, fmt.Errorf("authorize project chat: %w", err)
 	}
 
-	rows, err := repository.pool.Query(ctx, `
-		SELECT message.id::text,message.chat_id::text,message.project_id::text,
-		       CASE WHEN message.deleted_at IS NULL THEN message.body ELSE 'Сообщение удалено' END,
-		       message.author_user_id::text,users.login,profile.first_name,profile.last_name,
-		       message.created_at,message.edited_at,message.deleted_at,message.version
-		FROM chat_messages message
-		JOIN chats chat ON chat.id=message.chat_id AND chat.project_id=message.project_id AND chat.archived_at IS NULL
-		JOIN projects project ON project.id=chat.project_id AND project.archived_at IS NULL
-		JOIN users ON users.id=message.author_user_id
-		JOIN profiles profile ON profile.user_id=users.id
-		WHERE chat.id=$1 AND chat.project_id=$2
-		  AND ($4::boolean OR EXISTS (
-		    SELECT 1 FROM project_memberships membership
-		    WHERE membership.project_id=chat.project_id AND membership.user_id=$3 AND membership.revoked_at IS NULL
-		  ))
-		  AND ($4::boolean OR EXISTS (SELECT 1 FROM chat_memberships membership WHERE membership.chat_id=chat.id AND membership.user_id=$3 AND membership.removed_at IS NULL))
-		  AND ($5::uuid IS NULL OR (message.created_at,message.id) < (
-		    SELECT anchor.created_at,anchor.id FROM chat_messages anchor
-		    WHERE anchor.chat_id=chat.id AND anchor.id=$5::uuid
-		  ))
-		ORDER BY message.created_at DESC,message.id DESC
-		LIMIT $6
-	`, page.ChatID, page.ProjectID, query.UserID, query.SuperAdmin, query.BeforeID, query.PageSize+1)
-	if err != nil {
-		return project.ProjectChatPage{}, fmt.Errorf("list project chat messages: %w", err)
-	}
-	defer rows.Close()
-	messages := make([]project.ChatMessage, 0, query.PageSize+1)
-	for rows.Next() {
-		message, scanErr := scanProjectChatMessage(rows)
-		if scanErr != nil {
-			return project.ProjectChatPage{}, fmt.Errorf("scan project chat message: %w", scanErr)
-		}
-		messages = append(messages, message)
-	}
-	if err = rows.Err(); err != nil {
-		return project.ProjectChatPage{}, fmt.Errorf("iterate project chat messages: %w", err)
-	}
-	if len(messages) > query.PageSize {
-		page.HasMore = true
-		messages = messages[:query.PageSize]
-	}
-	if page.HasMore && len(messages) > 0 {
-		cursor := messages[len(messages)-1].ID
-		page.NextCursor = &cursor
-	}
-	for left, right := 0, len(messages)-1; left < right; left, right = left+1, right-1 {
-		messages[left], messages[right] = messages[right], messages[left]
-	}
-	page.Messages = messages
-	page.CurrentUserID = query.UserID
-	page.CanSend = true
-	return page, nil
+	query.ChatID = page.ChatID
+	return repository.ListProjectContextChat(ctx, query)
 }
 
 func (repository *Postgres) CreateProjectChatMessage(ctx context.Context, command project.CreateChatMessageCommand) (project.ChatMessage, error) {
@@ -94,7 +45,7 @@ func (repository *Postgres) CreateProjectChatMessage(ctx context.Context, comman
 		return project.ChatMessage{}, err
 	}
 	var chatID string
-	if err = tx.QueryRow(ctx, `SELECT chat.id::text FROM chats chat WHERE chat.project_id=$1 AND chat.kind='project' AND chat.archived_at IS NULL AND ($3 OR EXISTS (SELECT 1 FROM chat_memberships member WHERE member.chat_id=chat.id AND member.user_id=$2 AND member.removed_at IS NULL)) ORDER BY chat.created_at,chat.id LIMIT 1`, command.ProjectID, command.UserID, command.SuperAdmin).Scan(&chatID); errors.Is(err, pgx.ErrNoRows) {
+	if err = tx.QueryRow(ctx, `SELECT chat.id::text FROM chats chat WHERE chat.project_id=$1 AND chat.kind='project' AND chat.archived_at IS NULL AND ($3 OR EXISTS (SELECT 1 FROM chat_memberships member WHERE member.chat_id=chat.id AND member.user_id=$2 AND member.removed_at IS NULL)) ORDER BY chat.is_general DESC,chat.created_at,chat.id LIMIT 1`, command.ProjectID, command.UserID, command.SuperAdmin).Scan(&chatID); errors.Is(err, pgx.ErrNoRows) {
 		return project.ChatMessage{}, project.ErrNotFound
 	} else if err != nil {
 		return project.ChatMessage{}, fmt.Errorf("find project chat: %w", err)
@@ -191,11 +142,17 @@ func (repository *Postgres) OpenProjectContextChat(ctx context.Context, command 
 }
 
 func (repository *Postgres) ListProjectContextChat(ctx context.Context, query project.ChatQuery) (project.ProjectChatPage, error) {
-	chatContext, kind, err := authorizeContextChat(ctx, repository.pool, query.Actor, query.ProjectID, query.ChatID)
+	tx, err := repository.pool.Begin(ctx)
+	if err != nil {
+		return project.ProjectChatPage{}, fmt.Errorf("begin project chat read: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	chatContext, kind, err := authorizeContextChat(ctx, tx, query.Actor, query.ProjectID, query.ChatID)
 	if err != nil {
 		return project.ProjectChatPage{}, err
 	}
-	messages, hasMore, nextCursor, err := listContextChatMessages(ctx, repository.pool, chatContext.ChatID, chatContext.ProjectID, query.BeforeID, query.PageSize)
+	query.ChatID, query.ProjectID = chatContext.ChatID, chatContext.ProjectID
+	messages, hasMore, nextCursor, err := listContextChatMessages(ctx, tx, query)
 	if err != nil {
 		return project.ProjectChatPage{}, err
 	}
@@ -203,10 +160,84 @@ func (repository *Postgres) ListProjectContextChat(ctx context.Context, query pr
 		ChatID: chatContext.ChatID, ProjectID: chatContext.ProjectID, CurrentUserID: query.UserID,
 		Messages: messages, HasMore: hasMore, NextCursor: nextCursor, CanSend: true,
 	}
+	if query.PhotoThread != nil {
+		photo, err := readProjectThreadPhoto(ctx, tx, query.ChatID, *query.PhotoThread)
+		if err != nil {
+			return project.ProjectChatPage{}, err
+		}
+		page.ThreadPhoto = &photo
+	}
+	if query.BeforeID == nil && query.PhotoThread == nil && !query.Pinned {
+		pinQuery := query
+		pinQuery.Pinned, pinQuery.PageSize = true, 1
+		items, _, _, err := listContextChatMessages(ctx, tx, pinQuery)
+		if err != nil {
+			return project.ProjectChatPage{}, err
+		}
+		if len(items) > 0 {
+			page.LatestPin = &items[0]
+		}
+	}
 	if kind == "context" && chatContext.ContextID != "" {
 		page.Context = &chatContext
 	}
 	return page, nil
+}
+
+func readProjectThreadPhoto(ctx context.Context, q projectAccessQuerier, chatID, imageID string) (project.ChatThreadPhoto, error) {
+	var photo project.ChatThreadPhoto
+	err := q.QueryRow(ctx, `
+		SELECT image.id::text, image.name, COALESCE(message.body,''), image.deleted_at IS NOT NULL
+		FROM chat_images image
+		LEFT JOIN chat_messages message ON message.image_id=image.id AND message.deleted_at IS NULL
+		WHERE image.project_chat_id=$1 AND image.id=$2
+	`, chatID, imageID).Scan(&photo.ID, &photo.Name, &photo.Caption, &photo.Deleted)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return photo, project.ErrNotFound
+	}
+	if err != nil {
+		return photo, fmt.Errorf("read project discussion photo: %w", err)
+	}
+	return photo, nil
+}
+
+func (repository *Postgres) SetProjectChatMessagePin(ctx context.Context, command project.PinChatMessageCommand) error {
+	tx, err := repository.pool.Begin(ctx)
+	if err != nil {
+		return fmt.Errorf("begin chat message pin: %w", err)
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	canManage, err := chatManagementAccess(ctx, tx, command.Actor, command.ProjectID, command.ChatID)
+	if err != nil {
+		return err
+	}
+	var pinnedBy *string
+	err = tx.QueryRow(ctx, `
+		SELECT pinned_by_user_id::text FROM chat_messages
+		WHERE chat_id=$1 AND id=$2 AND deleted_at IS NULL AND reply_to_image_id IS NULL
+		FOR UPDATE
+	`, command.ChatID, command.MessageID).Scan(&pinnedBy)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return project.ErrNotFound
+	}
+	if err != nil {
+		return fmt.Errorf("load chat message pin: %w", err)
+	}
+	if (pinnedBy != nil) == command.Pinned {
+		return nil
+	}
+	if !command.Pinned && !canManage && *pinnedBy != command.UserID {
+		return project.ErrForbidden
+	}
+	_, err = tx.Exec(ctx, `
+		UPDATE chat_messages
+		SET pinned_by_user_id=CASE WHEN $3 THEN $4::uuid END, pinned_at=CASE WHEN $3 THEN $5::timestamptz END
+		WHERE chat_id=$1 AND id=$2
+	`, command.ChatID, command.MessageID, command.Pinned, command.UserID, command.Now)
+	if err != nil {
+		return fmt.Errorf("set chat message pin: %w", err)
+	}
+	return tx.Commit(ctx)
 }
 
 func (repository *Postgres) CreateProjectContextChatMessage(ctx context.Context, command project.CreateChatMessageCommand) (project.ChatMessage, error) {
@@ -218,21 +249,49 @@ func (repository *Postgres) CreateProjectContextChatMessage(ctx context.Context,
 	if _, _, err = authorizeContextChat(ctx, tx, command.Actor, command.ProjectID, command.ChatID); err != nil {
 		return project.ChatMessage{}, err
 	}
+	var imageID *string
+	if command.Photo != nil {
+		access := chatimage.Access{ChatID: command.ChatID, ProjectID: command.ProjectID, UserID: command.UserID}
+		photo, err := storeChatImage(ctx, tx, access, *command.Photo)
+		if errors.Is(err, chatimage.ErrConflict) {
+			return project.ChatMessage{}, project.ErrConflict
+		}
+		if err != nil {
+			return project.ChatMessage{}, err
+		}
+		imageID = &photo.ID
+	}
+	if command.ReplyToImageID != nil {
+		var exists bool
+		err := tx.QueryRow(ctx, `
+			SELECT true FROM chat_images WHERE project_chat_id=$1 AND id=$2 FOR SHARE
+		`, command.ChatID, *command.ReplyToImageID).Scan(&exists)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return project.ChatMessage{}, project.ErrNotFound
+		}
+		if err != nil {
+			return project.ChatMessage{}, fmt.Errorf("authorize photo reply: %w", err)
+		}
+	}
 	tag, err := tx.Exec(ctx, `
-		INSERT INTO chat_messages (chat_id,project_id,author_user_id,client_message_id,body,created_at)
-		VALUES ($1,$2,$3,$4,$5,$6)
+		INSERT INTO chat_messages (chat_id,project_id,author_user_id,client_message_id,body,created_at,image_id,reply_to_image_id)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
 		ON CONFLICT (chat_id,client_message_id) DO NOTHING
-	`, command.ChatID, command.ProjectID, command.UserID, command.ClientMessageID, command.Body, command.Now)
+	`, command.ChatID, command.ProjectID, command.UserID, command.ClientMessageID, command.Body, command.Now, imageID, command.ReplyToImageID)
 	if err != nil {
 		return project.ChatMessage{}, mapProjectWriteError("insert context chat message", err)
 	}
 	inserted := tag.RowsAffected() > 0
 	if !inserted {
-		var existingAuthor, existingBody string
-		if err = tx.QueryRow(ctx, `SELECT author_user_id::text,body FROM chat_messages WHERE chat_id=$1 AND client_message_id=$2`, command.ChatID, command.ClientMessageID).Scan(&existingAuthor, &existingBody); err != nil {
+		var identical bool
+		if err = tx.QueryRow(ctx, `
+			SELECT author_user_id=$3 AND body=$4 AND image_id IS NOT DISTINCT FROM $5::uuid
+			       AND reply_to_image_id IS NOT DISTINCT FROM $6::uuid
+			FROM chat_messages WHERE chat_id=$1 AND client_message_id=$2
+		`, command.ChatID, command.ClientMessageID, command.UserID, command.Body, imageID, command.ReplyToImageID).Scan(&identical); err != nil {
 			return project.ChatMessage{}, fmt.Errorf("load repeated context chat message: %w", err)
 		}
-		if existingAuthor != command.UserID || existingBody != command.Body {
+		if !identical {
 			return project.ChatMessage{}, project.ErrConflict
 		}
 	} else if _, err = tx.Exec(ctx, `
@@ -246,7 +305,11 @@ func (repository *Postgres) CreateProjectContextChatMessage(ctx context.Context,
 		return project.ChatMessage{}, err
 	}
 	if inserted {
-		if err = enqueueContextChatNotification(ctx, tx, command.ProjectID, command.ChatID, message.ID, command.UserID, command.Notification, command.Now); err != nil {
+		notificationPhoto := command.ReplyToImageID
+		if notificationPhoto == nil {
+			notificationPhoto = imageID
+		}
+		if err = enqueueContextChatNotification(ctx, tx, command.ProjectID, command.ChatID, message.ID, command.UserID, command.Notification, command.Now, notificationPhoto); err != nil {
 			return project.ChatMessage{}, err
 		}
 	}
@@ -261,14 +324,15 @@ func authorizeContextChat(ctx context.Context, querier projectAccessQuerier, act
 	var kind string
 	var contextType, contextID *string
 	err := querier.QueryRow(ctx, `
-		SELECT id::text,project_id::text,kind,context_type,context_id::text,name
+		SELECT chats.id::text,chats.project_id::text,kind,context_type,context_id::text,chats.name
 		FROM chats
-		WHERE id=$1 AND project_id=$2 AND archived_at IS NULL
-		  AND EXISTS (SELECT 1 FROM projects WHERE id=chats.project_id AND archived_at IS NULL)
+		JOIN projects ON projects.id=chats.project_id AND projects.archived_at IS NULL
+		WHERE chats.id=$1 AND chats.project_id=$2 AND chats.archived_at IS NULL
 		  AND ($4 OR (
-		    EXISTS (SELECT 1 FROM project_memberships WHERE project_id=chats.project_id AND user_id=$3 AND revoked_at IS NULL)
-		    AND EXISTS (SELECT 1 FROM chat_memberships WHERE chat_id=chats.id AND user_id=$3 AND removed_at IS NULL)
+		    EXISTS (SELECT 1 FROM project_memberships WHERE project_id=chats.project_id AND user_id=$3 AND revoked_at IS NULL FOR SHARE)
+		    AND EXISTS (SELECT 1 FROM chat_memberships WHERE chat_id=chats.id AND user_id=$3 AND removed_at IS NULL FOR SHARE)
 		  ))
+		FOR KEY SHARE OF chats,projects
 	`, chatID, projectID, actor.UserID, actor.SuperAdmin).Scan(&value.ChatID, &value.ProjectID, &kind, &contextType, &contextID, &value.Name)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return value, "", project.ErrNotFound
@@ -337,23 +401,52 @@ func mapContextEntityReadError(entity string, err error) error {
 	return fmt.Errorf("load context %s: %w", entity, err)
 }
 
-func listContextChatMessages(ctx context.Context, querier projectAccessQuerier, chatID, projectID string, beforeID *string, pageSize int) ([]project.ChatMessage, bool, *string, error) {
+const projectChatMessageFields = `
+	message.id::text,message.chat_id::text,message.project_id::text,
+	CASE WHEN message.deleted_at IS NULL THEN message.body ELSE 'Сообщение удалено' END,
+	message.author_user_id::text,users.login,profile.first_name,profile.last_name,
+	message.created_at,message.edited_at,message.deleted_at,message.version,
+	message.image_id::text,photo.name,photo.deleted_at IS NOT NULL,
+	COALESCE(photo.uploader_user_id=$5 OR $7 OR EXISTS (
+		SELECT 1 FROM chats chat WHERE chat.id=message.chat_id AND (chat.created_by_user_id=$5 OR EXISTS (
+			SELECT 1 FROM project_memberships member WHERE member.project_id=chat.project_id
+			AND member.user_id=$5 AND member.project_role='project_admin' AND member.revoked_at IS NULL
+		))
+	),false),
+	CASE WHEN message.image_id IS NULL THEN 0 ELSE (
+		SELECT count(*)::int FROM chat_messages reply WHERE reply.chat_id=message.chat_id AND reply.reply_to_image_id=message.image_id AND reply.deleted_at IS NULL
+	) END,
+	message.pinned_at,message.pinned_by_user_id::text
+`
+
+func listContextChatMessages(ctx context.Context, querier projectAccessQuerier, query project.ChatQuery) ([]project.ChatMessage, bool, *string, error) {
+	beforeID, pageSize := query.BeforeID, query.PageSize
+	orderColumn, pinnedFilter := "created_at", ""
+	threadFilter := "reply_to_image_id IS NULL AND $6::uuid IS NULL"
+	if query.PhotoThread != nil {
+		threadFilter = "reply_to_image_id=$6::uuid"
+	}
+	if query.Pinned {
+		orderColumn = "pinned_at"
+		pinnedFilter = "AND message.pinned_at IS NOT NULL AND message.deleted_at IS NULL"
+	}
 	rows, err := querier.Query(ctx, `
-		SELECT message.id::text,message.chat_id::text,message.project_id::text,
-		       CASE WHEN message.deleted_at IS NULL THEN message.body ELSE 'Сообщение удалено' END,
-		       message.author_user_id::text,users.login,profile.first_name,profile.last_name,
-		       message.created_at,message.edited_at,message.deleted_at,message.version
+		SELECT `+projectChatMessageFields+`
 		FROM chat_messages message
 		JOIN users ON users.id=message.author_user_id
 		JOIN profiles profile ON profile.user_id=users.id
+		LEFT JOIN chat_images photo ON photo.id=message.image_id
 		WHERE message.chat_id=$1 AND message.project_id=$2
-		  AND ($3::uuid IS NULL OR (message.created_at,message.id) < (
-		    SELECT anchor.created_at,anchor.id FROM chat_messages anchor
+		  AND message.`+threadFilter+`
+		  `+pinnedFilter+`
+		  AND ($3::uuid IS NULL OR (message.`+orderColumn+`,message.id) < (
+		    SELECT anchor.`+orderColumn+`,anchor.id FROM chat_messages anchor
 		    WHERE anchor.chat_id=$1 AND anchor.id=$3::uuid
+		      AND anchor.`+threadFilter+`
 		  ))
-		ORDER BY message.created_at DESC,message.id DESC
+		ORDER BY message.`+orderColumn+` DESC,message.id DESC
 		LIMIT $4
-	`, chatID, projectID, beforeID, pageSize+1)
+	`, query.ChatID, query.ProjectID, beforeID, pageSize+1, query.UserID, query.PhotoThread, query.SuperAdmin)
 	if err != nil {
 		return nil, false, nil, fmt.Errorf("list context chat messages: %w", err)
 	}
@@ -388,10 +481,14 @@ func queryProjectChatMessage(ctx context.Context, query projectAccessQuerier, ch
 	message, err := scanProjectChatMessage(query.QueryRow(ctx, `
 		SELECT message.id::text,message.chat_id::text,message.project_id::text,message.body,
 		       message.author_user_id::text,users.login,profile.first_name,profile.last_name,
-		       message.created_at,message.edited_at,message.deleted_at,message.version
+		       message.created_at,message.edited_at,message.deleted_at,message.version,
+		       message.image_id::text,photo.name,photo.deleted_at IS NOT NULL,
+		       COALESCE(photo.uploader_user_id=message.author_user_id,false),
+		       0,message.pinned_at,message.pinned_by_user_id::text
 		FROM chat_messages message
 		JOIN users ON users.id=message.author_user_id
 		JOIN profiles profile ON profile.user_id=users.id
+		LEFT JOIN chat_images photo ON photo.id=message.image_id
 		WHERE message.chat_id=$1 AND message.client_message_id=$2
 	`, chatID, clientMessageID))
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -413,6 +510,8 @@ func scanProjectChatMessage(row projectChatMessageScanner) (project.ChatMessage,
 		&message.ID, &message.ChatID, &message.ProjectID, &message.Body,
 		&message.Author.UserID, &message.Author.Login, &message.Author.FirstName, &message.Author.LastName,
 		&message.CreatedAt, &message.EditedAt, &message.DeletedAt, &message.Version,
+		&message.ImageID, &message.ImageName, &message.ImageDeleted, &message.ImageCanDelete,
+		&message.ReplyCount, &message.PinnedAt, &message.PinnedBy,
 	)
 	return message, err
 }

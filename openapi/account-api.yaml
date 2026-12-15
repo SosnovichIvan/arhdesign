@@ -720,6 +720,10 @@ paths:
       parameters:
         - $ref: '#/components/parameters/PageSize'
         - $ref: '#/components/parameters/Cursor'
+        - name: chatUnread
+          in: query
+          schema: { type: boolean }
+          description: Include unread counts for the actor's project chats.
         - name: status
           in: query
           schema:
@@ -1265,7 +1269,7 @@ paths:
     get:
       tags: [Projects]
       operationId: getProjectContextChat
-      summary: Read one page of a contextual project chat
+      summary: Read the timeline, a photo discussion, or pinned messages
       parameters:
         - $ref: '#/components/parameters/ProjectId'
         - $ref: '#/components/parameters/ChatId'
@@ -1283,6 +1287,14 @@ paths:
           schema:
             type: string
             format: uuid
+        - name: photoThread
+          in: query
+          schema: { type: string, format: uuid }
+          description: Photo whose replies are requested. Omit for the main timeline.
+        - name: pinned
+          in: query
+          schema: { type: boolean }
+          description: Read only pinned messages. Mutually exclusive with photoThread.
       responses:
         '200':
           description: A chronological message page with its linked project entity.
@@ -1420,7 +1432,7 @@ paths:
     post:
       tags: [Projects]
       operationId: createProjectContextChatMessage
-      summary: Send an idempotent message to a contextual project chat
+      summary: Send an idempotent text message, photo, or photo reply
       security:
         - accountSession: []
           csrfHeader: []
@@ -1432,7 +1444,16 @@ paths:
         content:
           application/json:
             schema:
-              $ref: '#/components/schemas/CreateProjectChatMessageRequest'
+              $ref: '#/components/schemas/CreateProjectTopicMessageRequest'
+          multipart/form-data:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [clientMessageId, photo]
+              properties:
+                clientMessageId: { type: string, format: uuid }
+                body: { type: string, maxLength: 5000 }
+                photo: { type: string, format: binary }
       responses:
         '201':
           description: Message created, or the original response to an identical retry.
@@ -1450,6 +1471,33 @@ paths:
           $ref: '#/components/responses/ResourceHidden'
         '409':
           $ref: '#/components/responses/Conflict'
+
+  /v1/projects/{projectId}/chats/{chatId}/messages/{messageId}/pin:
+    put:
+      tags: [Projects]
+      operationId: setProjectChatMessagePin
+      summary: Pin a message or remove a pin from a project chat
+      security:
+        - accountSession: []
+          csrfHeader: []
+      parameters:
+        - $ref: '#/components/parameters/ProjectId'
+        - $ref: '#/components/parameters/ChatId'
+        - name: messageId
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChatImagePin' }
+      responses:
+        '204': { description: The pin state is set. }
+        '400': { $ref: '#/components/responses/ValidationError' }
+        '401': { $ref: '#/components/responses/Unauthenticated' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { $ref: '#/components/responses/ResourceHidden' }
 
   /v1/projects/{projectId}/documents:
     get:
@@ -2796,6 +2844,13 @@ components:
         editedAt: { type: string, format: date-time, nullable: true }
         deletedAt: { type: string, format: date-time, nullable: true }
         version: { type: integer, format: int64, minimum: 1 }
+        imageId: { type: string, format: uuid }
+        imageName: { type: string }
+        imageDeleted: { type: boolean }
+        imageCanDelete: { type: boolean }
+        replyCount: { type: integer, minimum: 0 }
+        pinnedAt: { type: string, format: date-time }
+        pinnedByUserId: { type: string, format: uuid }
     ProjectChatSummary:
       type: object
       additionalProperties: false
@@ -2812,6 +2867,7 @@ components:
         unreadCount: { type: integer, minimum: 0 }
         createdAt: { type: string, format: date-time }
         canManage: { type: boolean }
+        isGeneral: { type: boolean }
         version: { type: integer, format: int64, minimum: 1 }
     ProjectChatList:
       type: object
@@ -2914,6 +2970,10 @@ components:
       additionalProperties: false
       required: [chatId, projectId, currentUserId, messages, hasMore, canSend]
       properties:
+        latestPin:
+          $ref: '#/components/schemas/ProjectChatMessage'
+        threadPhoto:
+          $ref: '#/components/schemas/ProjectChatThreadPhoto'
         chatId: { type: string, format: uuid }
         projectId: { type: string, format: uuid }
         currentUserId: { type: string, format: uuid }
@@ -2934,6 +2994,15 @@ components:
         contextType: { $ref: '#/components/schemas/ProjectChatContextType' }
         contextId: { type: string, format: uuid }
         name: { type: string, minLength: 2, maxLength: 200 }
+    ProjectChatThreadPhoto:
+      type: object
+      additionalProperties: false
+      required: [id, name, caption, deleted]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        caption: { type: string }
+        deleted: { type: boolean }
     CreateProjectChatMessageRequest:
       type: object
       additionalProperties: false
@@ -2941,6 +3010,14 @@ components:
       properties:
         body: { type: string, minLength: 1, maxLength: 5000 }
         clientMessageId: { type: string, format: uuid }
+    CreateProjectTopicMessageRequest:
+      type: object
+      additionalProperties: false
+      required: [body, clientMessageId]
+      properties:
+        body: { type: string, minLength: 1, maxLength: 5000 }
+        clientMessageId: { type: string, format: uuid }
+        replyToImageId: { type: string, format: uuid }
     ProjectDocument:
       type: object
       additionalProperties: false
@@ -2976,6 +3053,7 @@ components:
       additionalProperties: false
       required: [id, name, type, status, currencyCode, autoApproveExpenses, createdByUserId, createdAt, version]
       properties:
+        chatUnreadCount: { type: integer, minimum: 0 }
         id:
           type: string
           format: uuid

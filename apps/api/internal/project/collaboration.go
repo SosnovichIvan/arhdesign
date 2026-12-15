@@ -19,6 +19,7 @@ type ChatSummary struct {
 	UnreadCount                          int
 	CreatedAt                            time.Time
 	CanManage                            bool
+	IsGeneral                            bool
 	Version                              int64
 }
 

@@ -75,7 +75,7 @@ func TestNilProjectNotificationsAreNoops(t *testing.T) {
 			return enqueueTaskAssigneeNotification(ctx, nil, "project", "task", "event", "actor", nil, now)
 		}},
 		{"context chat", func() error {
-			return enqueueContextChatNotification(ctx, nil, "project", "chat", "message", "actor", nil, now)
+			return enqueueContextChatNotification(ctx, nil, "project", "chat", "message", "actor", nil, now, nil)
 		}},
 	}
 	for _, test := range tests {

@@ -97,7 +97,7 @@ func (repository *Postgres) AddProjectMember(ctx context.Context, command projec
 	}
 	if _, err = tx.Exec(ctx, `
 		WITH default_chat AS (
-			SELECT id FROM chats WHERE project_id=$1 AND kind='project' AND archived_at IS NULL ORDER BY created_at,id LIMIT 1
+			SELECT id FROM chats WHERE project_id=$1 AND is_general AND archived_at IS NULL
 		)
 		INSERT INTO chat_memberships(chat_id,project_id,user_id,added_by_user_id,joined_at)
 		SELECT id,$1,$2,$3,$4 FROM default_chat

@@ -11,6 +11,12 @@ export type ChatImage = {
 };
 export type ChatImagePage = { items: ChatImage[]; nextCursor?: string };
 
+export function isChatImageFile(file: File) {
+  return (!file.type || ["image/jpeg", "image/png", "image/gif"].includes(file.type))
+    && /\.(jpe?g|png|gif)$/i.test(file.name)
+    && file.size > 0 && file.size <= 10 * 1024 * 1024;
+}
+
 export function chatImageURL({ chatId, projectId }: ChatLocation, imageId?: string, cursor?: string) {
   const params = new URLSearchParams();
   if (projectId) params.set("projectId", projectId);

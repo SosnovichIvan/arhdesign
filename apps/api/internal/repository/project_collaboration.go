@@ -14,14 +14,19 @@ func (repository *Postgres) ListProjectChats(ctx context.Context, actor project.
 	if err := requireProjectAccess(ctx, repository.pool, actor, projectID, false); err != nil {
 		return project.ChatList{}, err
 	}
+	canCreate, err := canCreateProjectTopic(ctx, repository.pool, projectID, actor.UserID)
+	if err != nil {
+		return project.ChatList{}, err
+	}
 	rows, err := repository.pool.Query(ctx, `
 		SELECT chat.id::text,chat.project_id::text,chat.kind,chat.name,chat.context_type,chat.context_id::text,context.title,
-		       chat.created_at,chat.version,
+		       chat.created_at,chat.version,chat.is_general,
 		       (SELECT count(*)::int FROM chat_memberships member WHERE member.chat_id=chat.id AND member.removed_at IS NULL),
 		       (SELECT count(*)::int
 		        FROM chat_messages message
 		        LEFT JOIN chat_memberships own_membership ON own_membership.chat_id=chat.id AND own_membership.user_id=$2 AND own_membership.removed_at IS NULL
 		        WHERE message.chat_id=chat.id AND message.author_user_id<>$2
+		          AND message.reply_to_image_id IS NULL AND message.deleted_at IS NULL
 		          AND message.created_at>COALESCE(own_membership.last_read_at,chat.created_at)),
 		       ($3 OR chat.created_by_user_id=$2 OR EXISTS (
 		         SELECT 1 FROM project_memberships membership WHERE membership.project_id=chat.project_id
@@ -33,7 +38,7 @@ func (repository *Postgres) ListProjectChats(ctx context.Context, actor project.
 		  AND ($3 OR EXISTS (SELECT 1 FROM chat_memberships member WHERE member.chat_id=chat.id AND member.user_id=$2 AND member.removed_at IS NULL))
 		  AND ($3 OR EXISTS (SELECT 1 FROM project_memberships membership WHERE membership.project_id=chat.project_id AND membership.user_id=$2 AND membership.revoked_at IS NULL))
 		  AND ($3 OR chat.kind='project' OR context.title IS NOT NULL)
-		ORDER BY chat.created_at,chat.id
+		ORDER BY chat.is_general DESC,chat.created_at,chat.id
 	`, projectID, actor.UserID, actor.SuperAdmin)
 	if err != nil {
 		return project.ChatList{}, fmt.Errorf("list project chats: %w", err)
@@ -42,7 +47,7 @@ func (repository *Postgres) ListProjectChats(ctx context.Context, actor project.
 	items := []project.ChatSummary{}
 	for rows.Next() {
 		var value project.ChatSummary
-		if err = rows.Scan(&value.ID, &value.ProjectID, &value.Kind, &value.Name, &value.ContextType, &value.ContextID, &value.ContextTitle, &value.CreatedAt, &value.Version, &value.MemberCount, &value.UnreadCount, &value.CanManage); err != nil {
+		if err = rows.Scan(&value.ID, &value.ProjectID, &value.Kind, &value.Name, &value.ContextType, &value.ContextID, &value.ContextTitle, &value.CreatedAt, &value.Version, &value.IsGeneral, &value.MemberCount, &value.UnreadCount, &value.CanManage); err != nil {
 			return project.ChatList{}, fmt.Errorf("scan project chat: %w", err)
 		}
 		items = append(items, value)
@@ -50,7 +55,24 @@ func (repository *Postgres) ListProjectChats(ctx context.Context, actor project.
 	if err = rows.Err(); err != nil {
 		return project.ChatList{}, fmt.Errorf("iterate project chats: %w", err)
 	}
-	return project.ChatList{Items: items, CanCreate: true}, nil
+	return project.ChatList{Items: items, CanCreate: canCreate}, nil
+}
+
+func canCreateProjectTopic(ctx context.Context, q projectAccessQuerier, projectID, userID string) (bool, error) {
+	var allowed bool
+	err := q.QueryRow(ctx, `
+		SELECT true FROM project_memberships member
+		JOIN projects ON projects.id=member.project_id AND projects.archived_at IS NULL
+		WHERE member.project_id=$1 AND member.user_id=$2 AND member.revoked_at IS NULL AND member.project_role='project_admin'
+		FOR SHARE OF member,projects
+	`, projectID, userID).Scan(&allowed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("authorize project topic creation: %w", err)
+	}
+	return allowed, nil
 }
 
 func (repository *Postgres) DeleteProjectChat(ctx context.Context, command project.DeleteChatCommand) error {
@@ -66,7 +88,7 @@ func (repository *Postgres) DeleteProjectChat(ctx context.Context, command proje
 	if !canManage {
 		return project.ErrForbidden
 	}
-	tag, err := tx.Exec(ctx, `UPDATE chats SET archived_at=$4,version=version+1 WHERE id=$1 AND project_id=$2 AND version=$3 AND archived_at IS NULL`, command.ChatID, command.ProjectID, command.Version, command.Now)
+	tag, err := tx.Exec(ctx, `UPDATE chats SET archived_at=$4,version=version+1 WHERE id=$1 AND project_id=$2 AND version=$3 AND archived_at IS NULL AND NOT is_general`, command.ChatID, command.ProjectID, command.Version, command.Now)
 	if err != nil {
 		return mapProjectWriteError("delete chat", err)
 	}
@@ -94,25 +116,37 @@ func (repository *Postgres) CreateProjectChat(ctx context.Context, command proje
 	if err = requireProjectAccess(ctx, tx, command.Actor, command.ProjectID, false); err != nil {
 		return project.ChatSummary{}, err
 	}
+	if allowed, err := canCreateProjectTopic(ctx, tx, command.ProjectID, command.UserID); err != nil {
+		return project.ChatSummary{}, err
+	} else if !allowed {
+		return project.ChatSummary{}, project.ErrForbidden
+	}
 	members := append(append([]string{}, command.MemberUserIDs...), command.UserID)
-	for _, userID := range members {
-		var allowed bool
-		if err = tx.QueryRow(ctx, `SELECT $3 OR EXISTS (SELECT 1 FROM project_memberships WHERE project_id=$1 AND user_id=$2 AND revoked_at IS NULL)`, command.ProjectID, userID, command.SuperAdmin && userID == command.UserID).Scan(&allowed); err != nil {
-			return project.ChatSummary{}, fmt.Errorf("validate chat member: %w", err)
-		}
-		if !allowed {
-			return project.ChatSummary{}, project.ErrNotFound
-		}
+	var invalidMember bool
+	if err = tx.QueryRow(ctx, `
+		SELECT EXISTS (
+			SELECT unnest($2::uuid[]) EXCEPT
+			SELECT member.user_id FROM project_memberships member
+			JOIN users ON users.id=member.user_id AND users.status='active'
+			WHERE member.project_id=$1 AND member.revoked_at IS NULL
+		)
+	`, command.ProjectID, members).Scan(&invalidMember); err != nil {
+		return project.ChatSummary{}, fmt.Errorf("validate chat members: %w", err)
+	}
+	if invalidMember {
+		return project.ChatSummary{}, project.ErrNotFound
 	}
 	var value project.ChatSummary
 	err = tx.QueryRow(ctx, `INSERT INTO chats(project_id,kind,name,created_by_user_id,created_at) VALUES($1,'project',$2,$3,$4) RETURNING id::text,project_id::text,kind,name,created_at,version`, command.ProjectID, command.Name, command.UserID, command.Now).Scan(&value.ID, &value.ProjectID, &value.Kind, &value.Name, &value.CreatedAt, &value.Version)
 	if err != nil {
 		return project.ChatSummary{}, mapProjectWriteError("create project chat", err)
 	}
-	for _, userID := range members {
-		if _, err = tx.Exec(ctx, `INSERT INTO chat_memberships(chat_id,project_id,user_id,added_by_user_id,joined_at) VALUES($1,$2,$3,$4,$5) ON CONFLICT (chat_id,user_id) WHERE removed_at IS NULL DO NOTHING`, value.ID, command.ProjectID, userID, command.UserID, command.Now); err != nil {
-			return project.ChatSummary{}, mapProjectWriteError("add initial chat member", err)
-		}
+	if _, err = tx.Exec(ctx, `
+		INSERT INTO chat_memberships(chat_id,project_id,user_id,added_by_user_id,joined_at)
+		SELECT $1,$2,member,$4,$5 FROM unnest($3::uuid[]) member
+		ON CONFLICT (chat_id,user_id) WHERE removed_at IS NULL DO NOTHING
+	`, value.ID, command.ProjectID, members, command.UserID, command.Now); err != nil {
+		return project.ChatSummary{}, mapProjectWriteError("add initial chat members", err)
 	}
 	if err = tx.QueryRow(ctx, `SELECT count(*)::int FROM chat_memberships WHERE chat_id=$1 AND removed_at IS NULL`, value.ID).Scan(&value.MemberCount); err != nil {
 		return project.ChatSummary{}, fmt.Errorf("count chat members: %w", err)
@@ -176,7 +210,7 @@ func (repository *Postgres) ListProjectChatMembers(ctx context.Context, actor pr
 	if err != nil {
 		return project.ChatMemberList{}, err
 	}
-	rows, err := repository.pool.Query(ctx, `SELECT users.id::text,users.login,profile.first_name,profile.last_name,member.joined_at,(chat.created_by_user_id<>users.id) FROM chat_memberships member JOIN chats chat ON chat.id=member.chat_id AND chat.project_id=member.project_id JOIN users ON users.id=member.user_id JOIN profiles profile ON profile.user_id=users.id WHERE member.chat_id=$1 AND member.project_id=$2 AND member.removed_at IS NULL ORDER BY profile.first_name,users.login`, chatID, projectID)
+	rows, err := repository.pool.Query(ctx, `SELECT users.id::text,users.login,profile.first_name,profile.last_name,member.joined_at,(chat.created_by_user_id<>users.id AND NOT chat.is_general) FROM chat_memberships member JOIN chats chat ON chat.id=member.chat_id AND chat.project_id=member.project_id JOIN users ON users.id=member.user_id JOIN profiles profile ON profile.user_id=users.id WHERE member.chat_id=$1 AND member.project_id=$2 AND member.removed_at IS NULL ORDER BY profile.first_name,users.login`, chatID, projectID)
 	if err != nil {
 		return project.ChatMemberList{}, fmt.Errorf("list chat members: %w", err)
 	}
@@ -254,10 +288,11 @@ func (repository *Postgres) RemoveProjectChatMember(ctx context.Context, command
 		return project.ErrForbidden
 	}
 	var creator string
-	if err = tx.QueryRow(ctx, `SELECT created_by_user_id::text FROM chats WHERE id=$1 AND project_id=$2 AND archived_at IS NULL`, command.ChatID, command.ProjectID).Scan(&creator); err != nil {
+	var general bool
+	if err = tx.QueryRow(ctx, `SELECT created_by_user_id::text,is_general FROM chats WHERE id=$1 AND project_id=$2 AND archived_at IS NULL`, command.ChatID, command.ProjectID).Scan(&creator, &general); err != nil {
 		return project.ErrNotFound
 	}
-	if creator == command.UserID {
+	if creator == command.UserID || general {
 		return project.ErrConflict
 	}
 	tag, err := tx.Exec(ctx, `UPDATE chat_memberships SET removed_at=$4,removed_by_user_id=$3,version=version+1 WHERE chat_id=$1 AND user_id=$2 AND removed_at IS NULL`, command.ChatID, command.UserID, command.Actor.UserID, command.Now)
