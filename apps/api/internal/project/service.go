@@ -60,6 +60,7 @@ type View struct {
 	Address, Description                                  *string
 	CustomerUserID                                        *string
 	AdminUserIDs                                          []string
+	ChatUnreadCount                                       *int
 	PlannedStartOn, PlannedFinishOn                       *time.Time
 	AutoApproveExpenses                                   bool
 	CreatedAt                                             time.Time
@@ -67,10 +68,11 @@ type View struct {
 }
 
 type ListRequest struct {
-	Actor    Actor
-	PageSize int
-	Cursor   string
-	Status   string
+	Actor      Actor
+	PageSize   int
+	Cursor     string
+	Status     string
+	ChatUnread bool
 }
 
 type Page struct {
@@ -107,6 +109,7 @@ type ListQuery struct {
 	Status          string
 	BeforeCreatedAt *time.Time
 	BeforeID        *string
+	ChatUnread      bool
 }
 
 type AssignCustomerCommand struct {
@@ -160,6 +163,7 @@ type Store interface {
 	OpenProjectContextChat(context.Context, OpenContextChatCommand) (ChatContext, error)
 	ListProjectContextChat(context.Context, ChatQuery) (ProjectChatPage, error)
 	CreateProjectContextChatMessage(context.Context, CreateChatMessageCommand) (ChatMessage, error)
+	SetProjectChatMessagePin(context.Context, PinChatMessageCommand) error
 }
 
 type Service struct {
@@ -280,7 +284,7 @@ func (service *Service) List(ctx context.Context, request ListRequest) (Page, er
 			return Page{}, ErrInvalidInput
 		}
 	}
-	query := ListQuery{Actor: request.Actor, PageSize: request.PageSize + 1, Status: request.Status}
+	query := ListQuery{Actor: request.Actor, PageSize: request.PageSize + 1, Status: request.Status, ChatUnread: request.ChatUnread}
 	if request.Cursor != "" {
 		cursor, err := service.decodeCursor(request.Cursor)
 		if err != nil {

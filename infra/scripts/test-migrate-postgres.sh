@@ -85,10 +85,13 @@ SQL
 
 for attempt in upgrade repeat; do
   PGDATABASE=$legacy_db sh "$runner" "$migrations" > "$workdir/$attempt.log" 2>&1
-  test "$(psql -XAtd "$legacy_db" -c "SELECT string_agg(login, ',' ORDER BY login) FROM chat_memberships JOIN users ON users.id = user_id WHERE removed_at IS NULL")" = owner
+  test "$(psql -XAtd "$legacy_db" -c "SELECT string_agg(login, ',' ORDER BY login) FROM chat_memberships JOIN users ON users.id = user_id WHERE chat_id = '20000000-0000-0000-0000-000000000001' AND removed_at IS NULL")" = owner
+  test "$(psql -XAtd "$legacy_db" -c "SELECT count(*) FROM chats WHERE is_general")" = 1
+  test "$(psql -XAtd "$legacy_db" -c "SELECT string_agg(login, ',' ORDER BY login) FROM chat_memberships JOIN chats ON chats.id = chat_id JOIN users ON users.id = user_id WHERE chats.is_general AND removed_at IS NULL")" = owner,removed,uninvited
   test "$(psql -XAtd "$legacy_db" -c "SELECT to_regclass('chat_images') IS NOT NULL AND (SELECT count(*) FROM arhdesign_schema_migrations) = $expected_count")" = t
 done
 grep -q '^Applying 022_create_chat_images.sql$' "$workdir/upgrade.log"
+grep -q '^Applying 023_add_project_chat_topics_and_photo_threads.sql$' "$workdir/upgrade.log"
 if grep -q '^Applying ' "$workdir/repeat.log"; then
   echo 'A repeat deployment applied an existing migration' >&2
   exit 1

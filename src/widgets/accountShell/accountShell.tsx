@@ -19,7 +19,7 @@ const NavigationContext = createContext<NavigationContextValue | null>(null);
 const navigation = [
   { href: "/account", label: "Проекты", icon: ProjectsIcon },
   { href: "/account/calendar", label: "Календарь", icon: CalendarIcon },
-  { href: "/account/chats", label: "Чаты", icon: ChatsIcon },
+  { href: "/account/chats/projects", activePath: "/account/chats", label: "Чаты", icon: ChatsIcon },
 	{ href: "/account/users", label: "Пользователи", icon: UsersIcon, globalOnly: true },
 ] as const;
 
@@ -146,7 +146,8 @@ function GlobalNavigation({ isGlobalAdministrator, pathname, projectCount }: Rea
 	{navigation.map((item) => {
 	  if ("globalOnly" in item && item.globalOnly && !isGlobalAdministrator) return null;
 	  const { href, label, icon: Icon } = item;
-      const isActive = href === "/account" ? pathname === href || pathname === "/account/projects/new" : pathname.startsWith(href);
+      const activePath = "activePath" in item ? item.activePath : href;
+      const isActive = href === "/account" ? pathname === href || pathname === "/account/projects/new" : pathname.startsWith(activePath);
       return <Link aria-current={isActive ? "page" : undefined} className={`flex min-h-11 min-w-0 items-center gap-2 rounded-sm px-2 text-sm tablet:gap-3 tablet:px-4 font-medium transition-colors ${isActive ? "bg-primary text-inverse-text" : "text-secondary hover:bg-page hover:text-primary"}`} data-cy={`account-nav-${label.toLocaleLowerCase("ru")}`} href={href} key={href}><Icon /><span>{label}</span>{label === "Проекты" && projectCount > 0 ? <span className={`ml-auto min-w-6 rounded-full px-2 py-0.5 text-center text-xs ${isActive ? "bg-page text-primary" : "bg-action text-inverse-text"}`}>{projectCount}</span> : null}</Link>;
     })}
   </nav>;

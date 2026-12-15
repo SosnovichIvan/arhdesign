@@ -22,7 +22,7 @@ describe("Проект — чаты и документация", () => {
     cy.visit(`/account/projects/${projectId}/chat`);
     cy.get('[data-cy="create-project-chat"]').click();
     cy.get('[data-cy="chat-name"]').type("Согласование кухни");
-    cy.contains('button[type="submit"]', "Создать чат").click();
+    cy.contains('button[type="submit"]', "Создать тему").click();
     cy.wait("@createChat");
     cy.get('[aria-label="Список чатов"]').should("contain.text", "Общий чат проекта").and("contain.text", "Согласование кухни");
   });

@@ -33,7 +33,7 @@ describe("ProjectChatPage",()=>{
     expect(screen.queryByText(/Этот чат недоступен/)).toBeNull();
   });
   it("shows the chat list, history and sends a message",async()=>{const fetchMock=vi.fn((input:string|URL|Request,init?:RequestInit)=>{const url=String(input);if(init?.method==="POST"&&url.endsWith("/messages"))return json(ownMessage,201);if(url.endsWith("/chats"))return json({canCreate:true,items:[summary]});if(url.includes("/chats/chat-1?"))return json(page([firstMessage]));return json(project)});vi.stubGlobal("fetch",fetchMock);render(<ProjectChatPage projectId="project-1"/>);expect(await screen.findByText("Проверила планировку")).toBeTruthy();expect(screen.getAllByText("Общий чат проекта").length).toBeGreaterThan(0);fireEvent.change(screen.getByLabelText("Сообщение"),{target:{value:"Отправлено"}});fireEvent.click(screen.getByRole("button",{name:"Отправить сообщение"}));expect(await screen.findByText("Отправлено")).toBeTruthy()});
-	it("creates a named chat with selected project members",async()=>{const created={...summary,id:"chat-2",name:"Согласование кухни"};const fetchMock=vi.fn((input:string|URL|Request,init?:RequestInit)=>{const url=String(input);if(init?.method==="POST"&&url.endsWith("/chats"))return json(created,201);if(url.endsWith("/members"))return json({canManage:true,items:[{firstName:"Анна",joinedAt:"2026-09-24T10:00:00Z",lastName:"Иванова",login:"anna",middleName:null,professionalRole:{code:"designer",name:"Дизайнер"},projectRoles:["executor"],removable:true,userId:"user-2"}]});if(url.endsWith("/chats"))return json({canCreate:true,items:[summary]});if(url.includes("/chats/chat-"))return json(page([]));return json(project)});vi.stubGlobal("fetch",fetchMock);render(<ProjectChatPage projectId="project-1"/>);await screen.findByText("Сообщений пока нет");fireEvent.click(screen.getByRole("button",{name:"Создать чат"}));fireEvent.change(screen.getByLabelText("Название *"),{target:{value:"Согласование кухни"}});fireEvent.change(screen.getByLabelText("Добавить участников"),{target:{value:"Анна"}});fireEvent.click(await screen.findByRole("option",{name:/Анна Иванова/}));expect(screen.getByRole("list",{name:"Выбранные участники"})).toBeTruthy();fireEvent.click(screen.getAllByRole("button",{name:"Создать чат"}).at(-1)!);await waitFor(()=>expect(fetchMock.mock.calls.some(([url,options])=>String(url).endsWith("/chats")&&options?.method==="POST"&&String(options.body).includes("Согласование кухни")&&String(options.body).includes("user-2"))).toBe(true))});
+	it("creates a named chat with selected project members",async()=>{const created={...summary,id:"chat-2",name:"Согласование кухни"};const fetchMock=vi.fn((input:string|URL|Request,init?:RequestInit)=>{const url=String(input);if(init?.method==="POST"&&url.endsWith("/chats"))return json(created,201);if(url.endsWith("/members"))return json({canManage:true,items:[{firstName:"Анна",joinedAt:"2026-09-24T10:00:00Z",lastName:"Иванова",login:"anna",middleName:null,professionalRole:{code:"designer",name:"Дизайнер"},projectRoles:["executor"],removable:true,userId:"user-2"}]});if(url.endsWith("/chats"))return json({canCreate:true,items:[summary]});if(url.includes("/chats/chat-"))return json(page([]));return json(project)});vi.stubGlobal("fetch",fetchMock);render(<ProjectChatPage projectId="project-1"/>);await screen.findByText("Сообщений пока нет");fireEvent.click(screen.getByRole("button",{name:"Создать тему"}));fireEvent.change(screen.getByLabelText("Название *"),{target:{value:"Согласование кухни"}});fireEvent.change(screen.getByLabelText("Добавить участников"),{target:{value:"Анна"}});fireEvent.click(await screen.findByRole("option",{name:/Анна Иванова/}));expect(screen.getByRole("list",{name:"Выбранные участники"})).toBeTruthy();fireEvent.click(screen.getAllByRole("button",{name:"Создать тему"}).at(-1)!);await waitFor(()=>expect(fetchMock.mock.calls.some(([url,options])=>String(url).endsWith("/chats")&&options?.method==="POST"&&String(options.body).includes("Согласование кухни")&&String(options.body).includes("user-2"))).toBe(true))});
   it("renders a useful empty state",async()=>{vi.stubGlobal("fetch",vi.fn((input:string|URL|Request)=>{const url=String(input);if(url.endsWith("/chats"))return json({canCreate:true,items:[summary]});if(url.includes("/chats/chat-1?"))return json(page([]));return json(project)}));render(<ProjectChatPage projectId="project-1"/>);expect(await screen.findByText("Сообщений пока нет")).toBeTruthy()});
   it("renders access errors",async()=>{vi.stubGlobal("fetch",vi.fn((input:string|URL|Request)=>String(input).endsWith("/chats")?json({error:{message:"Проект не найден"}},404):json(project)));render(<ProjectChatPage projectId="project-1"/>);expect(await screen.findByRole("heading",{name:"Чаты не открылись"})).toBeTruthy();expect(screen.getByRole("button",{name:"Повторить"})).toBeTruthy()});
 	it("adds and removes a project member, then deletes the chat from its list row",async()=>{const projectMember={firstName:"Иван",joinedAt:"2026-09-24T10:00:00Z",lastName:"Петров",login:"ivan",middleName:null,professionalRole:{code:"architect",name:"Архитектор"},projectRoles:["executor"],removable:true,userId:"user-3"};const chatMember={firstName:"Светлана",joinedAt:"2026-09-24T10:00:00Z",lastName:null,login:"svetlana",removable:false,userId:"user-1"};const fetchMock=vi.fn((input:string|URL|Request,init?:RequestInit)=>{const url=String(input);if(init?.method==="POST"&&url.endsWith("/chats/chat-1/members"))return json({...projectMember},201);if(init?.method==="DELETE"&&url.endsWith("/chats/chat-1/members/user-3"))return Promise.resolve(new Response(null,{status:204}));if(init?.method==="DELETE"&&url.includes("/chats/chat-1?version=1"))return Promise.resolve(new Response(null,{status:204}));if(url.endsWith("/chats/chat-1/members"))return json({canManage:true,items:[chatMember]});if(url.endsWith("/projects/project-1/members"))return json({canManage:true,items:[projectMember]});if(url.endsWith("/chats"))return json({canCreate:true,items:[summary]});if(url.includes("/chats/chat-1?"))return json(page([]));return json(project)});vi.stubGlobal("fetch",fetchMock);vi.stubGlobal("confirm",vi.fn(()=>true));render(<ProjectChatPage chatId="chat-1" projectId="project-1"/>);await screen.findByText("Сообщений пока нет");expect(document.querySelector('[data-cy="project-chat-detail"] h2')?.textContent).toBe("Общий чат проекта");fireEvent.click(screen.getByRole("button",{name:"Настроить чат «Общий чат проекта»"}));const search=await screen.findByLabelText("Добавить участника проекта");fireEvent.change(search,{target:{value:"Иван"}});fireEvent.click(await screen.findByRole("option",{name:/Иван Петров/}));await waitFor(()=>expect(fetchMock.mock.calls.some(([url,options])=>String(url).endsWith("/chats/chat-1/members")&&options?.method==="POST")).toBe(true));fireEvent.click(await screen.findByRole("button",{name:"Удалить Иван из чата"}));await waitFor(()=>expect(fetchMock.mock.calls.some(([url,options])=>String(url).endsWith("/chats/chat-1/members/user-3")&&options?.method==="DELETE")).toBe(true));fireEvent.click(screen.getByRole("button",{name:"Закрыть форму"}));fireEvent.click(screen.getByRole("button",{name:"Удалить чат «Общий чат проекта»"}));await waitFor(()=>expect(fetchMock.mock.calls.some(([url,options])=>String(url).includes("/chats/chat-1?version=1")&&options?.method==="DELETE")).toBe(true))});
@@ -55,7 +55,7 @@ describe("ProjectChatPage",()=>{
         if (materialFails) { materialFails = false; return Promise.reject(new Error("Чат временно недоступен")); }
         return json({ ...page([]), chatId: "material-chat" });
       }
-      if (url.includes("before=older")) return json({ ...page([older]), hasMore: false, nextCursor: null });
+      if (url.includes("before=older")) return json({ ...page([older]), chatId: "task-chat", hasMore: false, nextCursor: null });
       if (url.includes("/chats/task-chat?")) return json({ ...page([firstMessage]), chatId: "task-chat", hasMore: true, nextCursor: "older" });
       return json(project);
     });
@@ -91,19 +91,19 @@ describe("ProjectChatPage",()=>{
     vi.stubGlobal("fetch", fetchMock);
     render(<ProjectChatPage projectId="project-1" />);
     await screen.findByText("Сообщений пока нет");
-    fireEvent.click(screen.getByRole("button", { name: "Создать чат" }));
-    fireEvent.click(screen.getAllByRole("button", { name: "Создать чат" }).at(-1)!);
+    fireEvent.click(screen.getByRole("button", { name: "Создать тему" }));
+    fireEvent.click(screen.getAllByRole("button", { name: "Создать тему" }).at(-1)!);
     expect(screen.getByRole("alert").textContent).toContain("не менее двух");
     fireEvent.change(screen.getByLabelText("Название *"), { target: { value: "Новый чат" } });
     fireEvent.change(screen.getByLabelText("Добавить участников"), { target: { value: "Иван" } });
     fireEvent.click(await screen.findByRole("option", { name: /Иван/ }));
     fireEvent.click(screen.getByRole("button", { name: "Убрать Иван из создаваемого чата" }));
     expect(screen.queryByRole("list", { name: "Выбранные участники" })).toBeNull();
-    fireEvent.click(screen.getAllByRole("button", { name: "Создать чат" }).at(-1)!);
+    fireEvent.click(screen.getAllByRole("button", { name: "Создать тему" }).at(-1)!);
     expect((await screen.findByRole("alert")).textContent).toContain("Чат не создан");
     fireEvent.click(screen.getByRole("button", { name: "Отмена" }));
     loadMembersFails = true;
-    fireEvent.click(screen.getByRole("button", { name: "Создать чат" }));
+    fireEvent.click(screen.getByRole("button", { name: "Создать тему" }));
     expect((await screen.findByRole("alert")).textContent).toContain("Участники недоступны");
   });
 
@@ -153,7 +153,7 @@ describe("ProjectChatPage",()=>{
     expect((await screen.findByRole("alert")).textContent).toContain("Чат не удалён");
     deleteFails = false;
     fireEvent.click(screen.getByRole("button", { name: "Удалить чат «Общий чат проекта»" }));
-    expect(await screen.findByText("Выберите или создайте чат")).toBeTruthy();
+    expect(await screen.findByText("Выберите тему")).toBeTruthy();
   });
 
   it("announces incoming background messages on window focus and keeps authored messages deduplicated", async () => {
@@ -166,9 +166,11 @@ describe("ProjectChatPage",()=>{
       if (url.includes("/chats/chat-1?")) { conversationLoads += 1; return json(page(conversationLoads === 1 ? [firstMessage] : [firstMessage, ownMessage, second, third])); }
       return json(project);
     });
+    const addEventListener = vi.spyOn(window, "addEventListener");
     vi.stubGlobal("fetch", fetchMock);
     render(<ProjectChatPage projectId="project-1" />);
     await screen.findByText("Проверила планировку");
+    await waitFor(() => expect(addEventListener.mock.calls.some(([type]) => type === "focus")).toBe(true));
     fireEvent(window, new Event("focus"));
     expect(await screen.findByText("Новое сообщение")).toBeTruthy();
     expect(screen.getByRole("status").textContent).toContain("В чат пришло новых сообщений: 2");
@@ -227,8 +229,8 @@ describe("ProjectChatPage",()=>{
     const addEventListener = vi.spyOn(window, "addEventListener");
     vi.stubGlobal("fetch", fetchMock);
     render(<ProjectChatPage chatId="missing-chat" projectId="project-1" />);
-    expect(await screen.findByText("Создайте первый чат проекта.")).toBeTruthy();
-    expect(screen.getByText("Выберите или создайте чат")).toBeTruthy();
+    expect(await screen.findByText("Создайте тему проекта.")).toBeTruthy();
+    expect(screen.getByText("Выберите тему")).toBeTruthy();
     await waitFor(() => expect(addEventListener.mock.calls.some(([type]) => type === "focus")).toBe(true));
     fireEvent(window, new Event("focus"));
     await waitFor(() => expect(fetchMock.mock.calls.filter(([url]) => String(url).endsWith("/chats")).length).toBeGreaterThan(1));

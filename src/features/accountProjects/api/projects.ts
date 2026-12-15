@@ -8,9 +8,10 @@ export class ProjectApiError extends Error {
     super(message);
   }
 }
-export async function loadProjects(signal?: AbortSignal, cursor?: string): Promise<ProjectPage> {
+export async function loadProjects(signal?: AbortSignal, cursor?: string, chatUnread = false): Promise<ProjectPage> {
   const query = new URLSearchParams({ pageSize: "50" });
   if (cursor) query.set("cursor", cursor);
+  if (chatUnread) query.set("chatUnread", "true");
   const response = await fetch(`/api/v1/projects?${query}`, { credentials: "same-origin", signal });
   if (!response.ok) throw new ProjectApiError(await readApiError(response, "Не удалось загрузить проекты"), response.status);
   return response.json() as Promise<ProjectPage>;
@@ -202,23 +203,43 @@ export async function openProjectContextChat(projectId: string, contextType: Pro
   return response.json() as Promise<ProjectChatContext>;
 }
 
-export async function loadProjectContextChat(projectId: string, chatId: string, before?: string, signal?: AbortSignal): Promise<ProjectChatPage> {
+export async function loadProjectContextChat(projectId: string, chatId: string, before?: string, signal?: AbortSignal, view?: { photoThread?: string; pinned?: boolean }): Promise<ProjectChatPage> {
   const query = new URLSearchParams({ pageSize: "50" });
   if (before) query.set("before", before);
+  if (view?.photoThread) query.set("photoThread", view.photoThread);
+  if (view?.pinned) query.set("pinned", "true");
   const response = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(chatId)}?${query}`, { credentials: "same-origin", signal });
   if (!response.ok) throw new ProjectApiError(await readApiError(response, "Не удалось загрузить обсуждение"), response.status);
   return response.json() as Promise<ProjectChatPage>;
 }
 
-export async function sendProjectContextChatMessage(projectId: string, chatId: string, body: string, clientMessageId: string): Promise<ProjectChatMessage> {
+export async function sendProjectContextChatMessage(projectId: string, chatId: string, body: string, clientMessageId: string, options?: { photo?: File; replyToImageId?: string }): Promise<ProjectChatMessage> {
+  const headers: Record<string, string> = { "X-CSRF-Token": csrfToken() };
+  let payload: BodyInit;
+  if (options?.photo) {
+    const form = new FormData();
+    form.set("clientMessageId", clientMessageId);
+    form.set("body", body);
+    form.set("photo", options.photo);
+    payload = form;
+  } else {
+    payload = JSON.stringify({ body, clientMessageId, replyToImageId: options?.replyToImageId });
+    headers["Content-Type"] = "application/json";
+  }
   const response = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(chatId)}/messages`, {
-    body: JSON.stringify({ body, clientMessageId }), credentials: "same-origin",
-    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() }, method: "POST",
+    body: payload, credentials: "same-origin", headers, method: "POST",
   });
   if (!response.ok) throw new ProjectApiError(await readApiError(response, response.status === 409 ? "Сообщение уже было отправлено с другим текстом" : "Не удалось отправить сообщение"), response.status);
   return response.json() as Promise<ProjectChatMessage>;
 }
 
+export async function setProjectChatMessagePin(projectId: string, chatId: string, messageId: string, pinned: boolean): Promise<void> {
+  const response = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(chatId)}/messages/${encodeURIComponent(messageId)}/pin`, {
+    body: JSON.stringify({ pinned }), credentials: "same-origin",
+    headers: { "Content-Type": "application/json", "X-CSRF-Token": csrfToken() }, method: "PUT",
+  });
+  if (!response.ok) throw new ProjectApiError(await readApiError(response, "Не удалось изменить закреп"), response.status);
+}
 export async function loadCurrentAccount(signal?: AbortSignal): Promise<CurrentAccount> {
   const response = await getWithAccountSession("/api/v1/me", signal);
   if (!response.ok) throw new ProjectApiError(await readApiError(response, "Не удалось проверить права"), response.status);

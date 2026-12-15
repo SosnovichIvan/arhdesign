@@ -13,6 +13,7 @@ import (
 	"unicode/utf8"
 
 	accountgenerated "github.com/SosnovichIvan/arhdesign/apps/api/internal/accountapi/generated"
+	"github.com/SosnovichIvan/arhdesign/apps/api/internal/chatimage"
 	"github.com/SosnovichIvan/arhdesign/apps/api/internal/project"
 	"github.com/google/uuid"
 	openapi_types "github.com/oapi-codegen/runtime/types"
@@ -64,7 +65,7 @@ func (endpoint *AccountEndpoint) ListProjects(w http.ResponseWriter, r *http.Req
 	if params.Status != nil {
 		status = string(*params.Status)
 	}
-	page, err := endpoint.projects.List(r.Context(), project.ListRequest{Actor: actor, PageSize: pageSize, Cursor: cursor, Status: status})
+	page, err := endpoint.projects.List(r.Context(), project.ListRequest{Actor: actor, PageSize: pageSize, Cursor: cursor, Status: status, ChatUnread: params.ChatUnread != nil && *params.ChatUnread})
 	if err != nil {
 		endpoint.writeProjectError(w, err, requestID)
 		return
@@ -825,7 +826,12 @@ func (endpoint *AccountEndpoint) GetProjectContextChat(w http.ResponseWriter, r 
 	if params.Before != nil {
 		before = params.Before.String()
 	}
-	page, err := endpoint.projects.ListContextChat(r.Context(), actor, projectID.String(), chatID.String(), pageSize, before)
+	var photoThread *string
+	if params.PhotoThread != nil {
+		value := params.PhotoThread.String()
+		photoThread = &value
+	}
+	page, err := endpoint.projects.ListChatView(r.Context(), actor, projectID.String(), chatID.String(), pageSize, before, photoThread, params.Pinned != nil && *params.Pinned)
 	if err != nil {
 		endpoint.writeProjectError(w, err, requestID)
 		return
@@ -843,19 +849,82 @@ func (endpoint *AccountEndpoint) CreateProjectContextChatMessage(w http.Response
 	if !ok {
 		return
 	}
-	var body accountgenerated.CreateProjectChatMessageRequest
-	if !decodeAccountJSON(r, &body) {
-		writeAccountError(w, http.StatusBadRequest, "validation_error", "Введите сообщение", requestID)
+	input, err := decodeProjectTopicMessage(w, r, chatID)
+	if errors.Is(err, chatimage.ErrInvalid) {
+		writeChatImageError(w, err, requestID)
 		return
 	}
-	message, err := endpoint.projects.SendContextChatMessage(r.Context(), actor, projectID.String(), chatID.String(), project.CreateChatMessageRequest{
-		Body: body.Body, ClientMessageID: body.ClientMessageId.String(), RequestID: requestID,
-	})
+	if err != nil {
+		endpoint.writeProjectError(w, err, requestID)
+		return
+	}
+	input.RequestID = requestID
+	message, err := endpoint.projects.SendContextChatMessage(r.Context(), actor, projectID.String(), chatID.String(), input)
 	if err != nil {
 		endpoint.writeProjectError(w, err, requestID)
 		return
 	}
 	writeAccountJSON(w, http.StatusCreated, projectChatMessageResponse(message))
+}
+
+func decodeProjectTopicMessage(w http.ResponseWriter, r *http.Request, chatID uuid.UUID) (project.CreateChatMessageRequest, error) {
+	mediaType, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if mediaType != "multipart/form-data" {
+		var body accountgenerated.CreateProjectTopicMessageRequest
+		if !decodeAccountJSON(r, &body) {
+			return project.CreateChatMessageRequest{}, project.ErrInvalidInput
+		}
+		input := project.CreateChatMessageRequest{Body: body.Body, ClientMessageID: body.ClientMessageId.String()}
+		if body.ReplyToImageId != nil {
+			value := body.ReplyToImageId.String()
+			input.ReplyToImageID = &value
+		}
+		return input, nil
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, chatimage.MaxBytes+64*1024)
+	if err := r.ParseMultipartForm(chatimage.MaxBytes); err != nil {
+		return project.CreateChatMessageRequest{}, chatimage.ErrInvalid
+	}
+	defer func() { _ = r.MultipartForm.RemoveAll() }()
+	clientID, err := uuid.Parse(r.PostFormValue("clientMessageId"))
+	if err != nil || clientID == uuid.Nil || len(r.MultipartForm.File["photo"]) != 1 {
+		return project.CreateChatMessageRequest{}, project.ErrInvalidInput
+	}
+	file, header, err := r.FormFile("photo")
+	if err != nil {
+		return project.CreateChatMessageRequest{}, chatimage.ErrInvalid
+	}
+	defer func() { _ = file.Close() }()
+	imageID := uuid.NewSHA1(chatID, []byte("project-chat-photo:"+clientID.String()))
+	photo, err := chatimage.PrepareUpload(imageID.String(), header.Filename, file)
+	if err != nil {
+		return project.CreateChatMessageRequest{}, err
+	}
+	return project.CreateChatMessageRequest{Body: r.PostFormValue("body"), ClientMessageID: clientID.String(), Photo: &photo}, nil
+}
+
+func (endpoint *AccountEndpoint) SetProjectChatMessagePin(w http.ResponseWriter, r *http.Request, projectID accountgenerated.ProjectId, chatID accountgenerated.ChatId, messageID uuid.UUID) {
+	requestID := accountRequestID(w, r)
+	if _, ok := endpoint.validAuthenticatedMutation(r); !ok {
+		writeAccountError(w, http.StatusForbidden, "csrf_rejected", "Запрос отклонён", requestID)
+		return
+	}
+	actor, ok := endpoint.projectActor(w, r, requestID)
+	if !ok {
+		return
+	}
+	var body struct {
+		Pinned *bool `json:"pinned"`
+	}
+	if !decodeAccountJSON(r, &body) || body.Pinned == nil {
+		endpoint.writeProjectError(w, project.ErrInvalidInput, requestID)
+		return
+	}
+	if err := endpoint.projects.PinChatMessage(r.Context(), actor, projectID.String(), chatID.String(), messageID.String(), *body.Pinned); err != nil {
+		endpoint.writeProjectError(w, err, requestID)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (endpoint *AccountEndpoint) ListProjectUpcomingItems(w http.ResponseWriter, r *http.Request, projectID accountgenerated.ProjectId, params accountgenerated.ListProjectUpcomingItemsParams) {
@@ -1137,7 +1206,7 @@ func projectResponse(view project.View) accountgenerated.ProjectView {
 	response := accountgenerated.ProjectView{
 		Id: uuid.MustParse(view.ID), Name: view.Name, Type: view.Type,
 		Address: view.Address, Status: accountgenerated.ProjectStatus(view.Status), CurrencyCode: view.CurrencyCode,
-		Description: view.Description, AutoApproveExpenses: view.AutoApproveExpenses,
+		Description: view.Description, AutoApproveExpenses: view.AutoApproveExpenses, ChatUnreadCount: view.ChatUnreadCount,
 		CreatedByUserId: uuid.MustParse(view.CreatedByUserID), CreatedAt: view.CreatedAt, Version: view.Version,
 	}
 	if view.CustomerUserID != nil {
@@ -1218,11 +1287,18 @@ func projectChatPageResponse(page project.ProjectChatPage) accountgenerated.Proj
 		value := projectChatContextResponse(*page.Context)
 		response.Context = &value
 	}
+	if photo := page.ThreadPhoto; photo != nil {
+		response.ThreadPhoto = &accountgenerated.ProjectChatThreadPhoto{Id: uuid.MustParse(photo.ID), Name: photo.Name, Caption: photo.Caption, Deleted: photo.Deleted}
+	}
+	if page.LatestPin != nil {
+		pin := projectChatMessageResponse(*page.LatestPin)
+		response.LatestPin = &pin
+	}
 	return response
 }
 
 func projectChatSummaryResponse(value project.ChatSummary) accountgenerated.ProjectChatSummary {
-	response := accountgenerated.ProjectChatSummary{Id: uuid.MustParse(value.ID), ProjectId: uuid.MustParse(value.ProjectID), Kind: accountgenerated.ProjectChatSummaryKind(value.Kind), Name: value.Name, MemberCount: value.MemberCount, UnreadCount: value.UnreadCount, CreatedAt: value.CreatedAt, CanManage: value.CanManage, Version: value.Version}
+	response := accountgenerated.ProjectChatSummary{Id: uuid.MustParse(value.ID), ProjectId: uuid.MustParse(value.ProjectID), Kind: accountgenerated.ProjectChatSummaryKind(value.Kind), Name: value.Name, MemberCount: value.MemberCount, UnreadCount: value.UnreadCount, CreatedAt: value.CreatedAt, CanManage: value.CanManage, IsGeneral: &value.IsGeneral, Version: value.Version}
 	if value.ContextType != nil {
 		typed := accountgenerated.ProjectChatContextType(*value.ContextType)
 		response.ContextType = &typed
@@ -1257,7 +1333,7 @@ func projectChatContextResponse(value project.ChatContext) accountgenerated.Proj
 }
 
 func projectChatMessageResponse(message project.ChatMessage) accountgenerated.ProjectChatMessage {
-	return accountgenerated.ProjectChatMessage{
+	response := accountgenerated.ProjectChatMessage{
 		Id: uuid.MustParse(message.ID), ChatId: uuid.MustParse(message.ChatID), ProjectId: uuid.MustParse(message.ProjectID),
 		Body: message.Body, CreatedAt: message.CreatedAt, EditedAt: message.EditedAt, DeletedAt: message.DeletedAt, Version: message.Version,
 		Author: accountgenerated.ProjectChatAuthor{
@@ -1265,6 +1341,16 @@ func projectChatMessageResponse(message project.ChatMessage) accountgenerated.Pr
 			FirstName: message.Author.FirstName, LastName: message.Author.LastName,
 		},
 	}
+	if message.ImageID != nil {
+		id := uuid.MustParse(*message.ImageID)
+		response.ImageId, response.ImageName = &id, message.ImageName
+		response.ImageDeleted, response.ImageCanDelete, response.ReplyCount = &message.ImageDeleted, &message.ImageCanDelete, &message.ReplyCount
+	}
+	if message.PinnedBy != nil {
+		id := uuid.MustParse(*message.PinnedBy)
+		response.PinnedByUserId, response.PinnedAt = &id, message.PinnedAt
+	}
+	return response
 }
 
 func projectMemberCandidateResponse(candidate project.MemberCandidate) accountgenerated.ProjectMemberCandidate {

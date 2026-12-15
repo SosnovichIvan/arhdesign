@@ -53,13 +53,13 @@ func TestProjectNotificationPersistencePropagatesTransactionFailures(t *testing.
 			return enqueueTaskAssigneeNotification(ctx, tx, "project", "task", "event", "actor", notification, now)
 		}},
 		{"context chat notification", func(tx pgx.Tx) error {
-			return enqueueContextChatNotification(ctx, tx, "project", "chat", "message", "actor", notification, now)
+			return enqueueContextChatNotification(ctx, tx, "project", "chat", "message", "actor", notification, now, nil)
 		}},
 		{"project member account notification", func(tx pgx.Tx) error {
 			return insertProjectMemberAccountNotifications(ctx, tx, "project", "actor", "event", notification, now)
 		}},
 		{"context chat account notification", func(tx pgx.Tx) error {
-			return insertContextChatAccountNotifications(ctx, tx, "project", "chat", "message", "actor", notification, now)
+			return insertContextChatAccountNotifications(ctx, tx, "project", "chat", "message", "actor", notification, now, nil)
 		}},
 		{"task assignee account notification", func(tx pgx.Tx) error {
 			return insertTaskAssigneeAccountNotifications(ctx, tx, "project", "task", "event", "actor", notification, now)
