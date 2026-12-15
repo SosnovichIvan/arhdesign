@@ -103,24 +103,32 @@ func (service *Service) List(ctx context.Context, access Access, cursor string) 
 }
 
 func (service *Service) Upload(ctx context.Context, access Access, id, name string, reader io.Reader) (Image, error) {
+	upload, err := PrepareUpload(id, name, reader)
+	if err != nil {
+		return Image{}, err
+	}
+	return service.store.StoreChatImage(ctx, access, upload)
+}
+
+func PrepareUpload(id, name string, reader io.Reader) (Upload, error) {
 	name = strings.TrimSpace(name)
 	if id == uuid.Nil.String() || !validName(name) {
-		return Image{}, ErrInvalid
+		return Upload{}, ErrInvalid
 	}
 	content, err := io.ReadAll(io.LimitReader(reader, MaxBytes+1))
 	if err != nil || len(content) == 0 || len(content) > MaxBytes {
-		return Image{}, ErrInvalid
+		return Upload{}, ErrInvalid
 	}
 	config, format, err := image.DecodeConfig(bytes.NewReader(content))
 	if err != nil || config.Width < 1 || config.Height < 1 || config.Width > 12000 || config.Height > 12000 || config.Width*config.Height > 40_000_000 {
-		return Image{}, ErrInvalid
+		return Upload{}, ErrInvalid
 	}
 	mediaType := "image/" + format
 	if mediaType != "image/jpeg" && mediaType != "image/png" && mediaType != "image/gif" {
-		return Image{}, ErrInvalid
+		return Upload{}, ErrInvalid
 	}
 	image := Image{ID: id, Name: name, MediaType: mediaType, SizeBytes: int64(len(content)), Width: config.Width, Height: config.Height}
-	return service.store.StoreChatImage(ctx, access, Upload{Image: image, Hash: sha256.Sum256(content), Content: content})
+	return Upload{Image: image, Hash: sha256.Sum256(content), Content: content}, nil
 }
 
 func (service *Service) View(ctx context.Context, access Access, id string) (Content, error) {

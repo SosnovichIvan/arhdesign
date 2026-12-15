@@ -37,7 +37,7 @@ func (repository *Postgres) CreateProject(ctx context.Context, command project.C
 		return project.View{}, mapProjectWriteError("insert project", err)
 	}
 	var chatID string
-	if err = tx.QueryRow(ctx, `INSERT INTO chats (project_id,kind,name,created_by_user_id,created_at) VALUES ($1,'project','Общий чат проекта',$2,$3) RETURNING id::text`, projectID, command.UserID, command.Now).Scan(&chatID); err != nil {
+	if err = tx.QueryRow(ctx, `INSERT INTO chats (project_id,kind,name,created_by_user_id,created_at,is_general) VALUES ($1,'project','Общий чат проекта',$2,$3,true) RETURNING id::text`, projectID, command.UserID, command.Now).Scan(&chatID); err != nil {
 		return project.View{}, mapProjectWriteError("insert project chat", err)
 	}
 	if command.CustomerUserID != nil {
@@ -92,7 +92,18 @@ func (repository *Postgres) ListProjects(ctx context.Context, query project.List
 			project.customer_user_id::text, project.planned_start_on, project.planned_finish_on,
 			project.currency_code, project.description, project.auto_approve_expenses,
 			project.created_by_user_id::text, project.created_at, project.version,
-			COALESCE(array_agg(member.user_id::text ORDER BY member.joined_at) FILTER (WHERE member.project_role='project_admin' AND member.revoked_at IS NULL), ARRAY[]::text[])
+			COALESCE(array_agg(member.user_id::text ORDER BY member.joined_at) FILTER (WHERE member.project_role='project_admin' AND member.revoked_at IS NULL), ARRAY[]::text[]),
+			CASE WHEN $7 THEN (
+				SELECT count(*)::int
+				FROM chats chat
+				JOIN chat_memberships own ON own.chat_id=chat.id AND own.user_id=$1 AND own.removed_at IS NULL
+				JOIN chat_messages message ON message.chat_id=chat.id AND message.author_user_id<>$1
+					AND message.reply_to_image_id IS NULL AND message.deleted_at IS NULL
+					AND message.created_at>COALESCE(own.last_read_at,chat.created_at)
+				CROSS JOIN LATERAL (SELECT chat.context_type,chat.context_id,chat.project_id,$1::uuid AS user_id,$2::boolean AS is_admin) subject
+				WHERE chat.project_id=project.id AND chat.archived_at IS NULL
+				  AND (chat.kind='project' OR $2 OR EXISTS (`+visibleChatContextTitle+`))
+			) END
 		FROM projects project
 		LEFT JOIN project_memberships member ON member.project_id=project.id
 		WHERE project.archived_at IS NULL
@@ -102,7 +113,7 @@ func (repository *Postgres) ListProjects(ctx context.Context, query project.List
 		GROUP BY project.id
 		ORDER BY project.created_at DESC, project.id DESC
 		LIMIT $6
-	`, query.UserID, query.SuperAdmin, query.Status, query.BeforeCreatedAt, query.BeforeID, query.PageSize)
+	`, query.UserID, query.SuperAdmin, query.Status, query.BeforeCreatedAt, query.BeforeID, query.PageSize, query.ChatUnread)
 	if err != nil {
 		return nil, fmt.Errorf("list projects: %w", err)
 	}
@@ -127,7 +138,7 @@ func (repository *Postgres) GetProject(ctx context.Context, actor project.Actor,
 			project.customer_user_id::text, project.planned_start_on, project.planned_finish_on,
 			project.currency_code, project.description, project.auto_approve_expenses,
 			project.created_by_user_id::text, project.created_at, project.version,
-			COALESCE(array_agg(member.user_id::text ORDER BY member.joined_at) FILTER (WHERE member.project_role='project_admin' AND member.revoked_at IS NULL), ARRAY[]::text[])
+			COALESCE(array_agg(member.user_id::text ORDER BY member.joined_at) FILTER (WHERE member.project_role='project_admin' AND member.revoked_at IS NULL), ARRAY[]::text[]),NULL::int
 		FROM projects project
 		LEFT JOIN project_memberships member ON member.project_id=project.id
 		WHERE project.id=$1 AND project.archived_at IS NULL
@@ -288,7 +299,7 @@ func (repository *Postgres) AssignProjectCustomer(ctx context.Context, command p
 	}
 	if _, err = tx.Exec(ctx, `
 		WITH default_chat AS (
-			SELECT id FROM chats WHERE project_id=$1 AND kind='project' AND archived_at IS NULL ORDER BY created_at,id LIMIT 1
+			SELECT id FROM chats WHERE project_id=$1 AND is_general AND archived_at IS NULL
 		)
 		INSERT INTO chat_memberships(chat_id,project_id,user_id,added_by_user_id,joined_at)
 		SELECT id,$1,$2,$3,$4 FROM default_chat
@@ -311,7 +322,7 @@ func scanProject(row projectScanner) (project.View, error) {
 	var view project.View
 	var address, description, customerID *string
 	var start, finish *time.Time
-	err := row.Scan(&view.ID, &view.Name, &view.Type, &address, &view.Status, &customerID, &start, &finish, &view.CurrencyCode, &description, &view.AutoApproveExpenses, &view.CreatedByUserID, &view.CreatedAt, &view.Version, &view.AdminUserIDs)
+	err := row.Scan(&view.ID, &view.Name, &view.Type, &address, &view.Status, &customerID, &start, &finish, &view.CurrencyCode, &description, &view.AutoApproveExpenses, &view.CreatedByUserID, &view.CreatedAt, &view.Version, &view.AdminUserIDs, &view.ChatUnreadCount)
 	view.Address, view.Description, view.CustomerUserID, view.PlannedStartOn, view.PlannedFinishOn = address, description, customerID, start, finish
 	return view, err
 }

@@ -354,6 +354,13 @@ type CreateProjectTaskRequest struct {
 	Title           string               `json:"title"`
 }
 
+// CreateProjectTopicMessageRequest defines model for CreateProjectTopicMessageRequest.
+type CreateProjectTopicMessageRequest struct {
+	Body            string              `json:"body"`
+	ClientMessageId openapi_types.UUID  `json:"clientMessageId"`
+	ReplyToImageId  *openapi_types.UUID `json:"replyToImageId,omitempty"`
+}
+
 // DeleteProjectMaterialRequest defines model for DeleteProjectMaterialRequest.
 type DeleteProjectMaterialRequest struct {
 	Reason string `json:"reason"`
@@ -591,27 +598,36 @@ type ProjectChatMemberRequest struct {
 
 // ProjectChatMessage defines model for ProjectChatMessage.
 type ProjectChatMessage struct {
-	Author    ProjectChatAuthor  `json:"author"`
-	Body      string             `json:"body"`
-	ChatId    openapi_types.UUID `json:"chatId"`
-	CreatedAt time.Time          `json:"createdAt"`
-	DeletedAt *time.Time         `json:"deletedAt"`
-	EditedAt  *time.Time         `json:"editedAt"`
-	Id        openapi_types.UUID `json:"id"`
-	ProjectId openapi_types.UUID `json:"projectId"`
-	Version   int64              `json:"version"`
+	Author         ProjectChatAuthor   `json:"author"`
+	Body           string              `json:"body"`
+	ChatId         openapi_types.UUID  `json:"chatId"`
+	CreatedAt      time.Time           `json:"createdAt"`
+	DeletedAt      *time.Time          `json:"deletedAt"`
+	EditedAt       *time.Time          `json:"editedAt"`
+	Id             openapi_types.UUID  `json:"id"`
+	ImageCanDelete *bool               `json:"imageCanDelete,omitempty"`
+	ImageDeleted   *bool               `json:"imageDeleted,omitempty"`
+	ImageId        *openapi_types.UUID `json:"imageId,omitempty"`
+	ImageName      *string             `json:"imageName,omitempty"`
+	PinnedAt       *time.Time          `json:"pinnedAt,omitempty"`
+	PinnedByUserId *openapi_types.UUID `json:"pinnedByUserId,omitempty"`
+	ProjectId      openapi_types.UUID  `json:"projectId"`
+	ReplyCount     *int                `json:"replyCount,omitempty"`
+	Version        int64               `json:"version"`
 }
 
 // ProjectChatPage defines model for ProjectChatPage.
 type ProjectChatPage struct {
-	CanSend       bool                 `json:"canSend"`
-	ChatId        openapi_types.UUID   `json:"chatId"`
-	Context       *ProjectChatContext  `json:"context,omitempty"`
-	CurrentUserId openapi_types.UUID   `json:"currentUserId"`
-	HasMore       bool                 `json:"hasMore"`
-	Messages      []ProjectChatMessage `json:"messages"`
-	NextCursor    *openapi_types.UUID  `json:"nextCursor"`
-	ProjectId     openapi_types.UUID   `json:"projectId"`
+	CanSend       bool                    `json:"canSend"`
+	ChatId        openapi_types.UUID      `json:"chatId"`
+	Context       *ProjectChatContext     `json:"context,omitempty"`
+	CurrentUserId openapi_types.UUID      `json:"currentUserId"`
+	HasMore       bool                    `json:"hasMore"`
+	LatestPin     *ProjectChatMessage     `json:"latestPin,omitempty"`
+	Messages      []ProjectChatMessage    `json:"messages"`
+	NextCursor    *openapi_types.UUID     `json:"nextCursor"`
+	ProjectId     openapi_types.UUID      `json:"projectId"`
+	ThreadPhoto   *ProjectChatThreadPhoto `json:"threadPhoto,omitempty"`
 }
 
 // ProjectChatSummary defines model for ProjectChatSummary.
@@ -622,6 +638,7 @@ type ProjectChatSummary struct {
 	ContextType  *ProjectChatContextType `json:"contextType,omitempty"`
 	CreatedAt    time.Time               `json:"createdAt"`
 	Id           openapi_types.UUID      `json:"id"`
+	IsGeneral    *bool                   `json:"isGeneral,omitempty"`
 	Kind         ProjectChatSummaryKind  `json:"kind"`
 	MemberCount  int                     `json:"memberCount"`
 	Name         string                  `json:"name"`
@@ -632,6 +649,14 @@ type ProjectChatSummary struct {
 
 // ProjectChatSummaryKind defines model for ProjectChatSummary.Kind.
 type ProjectChatSummaryKind string
+
+// ProjectChatThreadPhoto defines model for ProjectChatThreadPhoto.
+type ProjectChatThreadPhoto struct {
+	Caption string             `json:"caption"`
+	Deleted bool               `json:"deleted"`
+	Id      openapi_types.UUID `json:"id"`
+	Name    string             `json:"name"`
+}
 
 // ProjectDocument defines model for ProjectDocument.
 type ProjectDocument struct {
@@ -862,6 +887,7 @@ type ProjectView struct {
 	Address             *string               `json:"address"`
 	AdminUserIds        *[]openapi_types.UUID `json:"adminUserIds,omitempty"`
 	AutoApproveExpenses bool                  `json:"autoApproveExpenses"`
+	ChatUnreadCount     *int                  `json:"chatUnreadCount,omitempty"`
 	CreatedAt           time.Time             `json:"createdAt"`
 	CreatedByUserId     openapi_types.UUID    `json:"createdByUserId"`
 	CurrencyCode        string                `json:"currencyCode"`
@@ -1138,8 +1164,11 @@ type ListProjectsParams struct {
 	PageSize *PageSize `form:"pageSize,omitempty" json:"pageSize,omitempty"`
 
 	// Cursor Opaque, signed cursor. Clients must not construct or inspect it.
-	Cursor *Cursor        `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Status *ProjectStatus `form:"status,omitempty" json:"status,omitempty"`
+	Cursor *Cursor `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// ChatUnread Include unread counts for the actor's project chats.
+	ChatUnread *bool          `form:"chatUnread,omitempty" json:"chatUnread,omitempty"`
+	Status     *ProjectStatus `form:"status,omitempty" json:"status,omitempty"`
 }
 
 // DeleteProjectParams defines parameters for DeleteProject.
@@ -1175,6 +1204,19 @@ type DeleteProjectChatParams struct {
 type GetProjectContextChatParams struct {
 	PageSize *int                `form:"pageSize,omitempty" json:"pageSize,omitempty"`
 	Before   *openapi_types.UUID `form:"before,omitempty" json:"before,omitempty"`
+
+	// PhotoThread Photo whose replies are requested. Omit for the main timeline.
+	PhotoThread *openapi_types.UUID `form:"photoThread,omitempty" json:"photoThread,omitempty"`
+
+	// Pinned Read only pinned messages. Mutually exclusive with photoThread.
+	Pinned *bool `form:"pinned,omitempty" json:"pinned,omitempty"`
+}
+
+// CreateProjectContextChatMessageMultipartBody defines parameters for CreateProjectContextChatMessage.
+type CreateProjectContextChatMessageMultipartBody struct {
+	Body            *string            `json:"body,omitempty"`
+	ClientMessageId openapi_types.UUID `json:"clientMessageId"`
+	Photo           openapi_types.File `json:"photo"`
 }
 
 // AssignProjectCustomerJSONBody defines parameters for AssignProjectCustomer.
@@ -1278,7 +1320,13 @@ type UpdateProjectChatJSONRequestBody = UpdateProjectChatRequest
 type AddProjectChatMemberJSONRequestBody = ProjectChatMemberRequest
 
 // CreateProjectContextChatMessageJSONRequestBody defines body for CreateProjectContextChatMessage for application/json ContentType.
-type CreateProjectContextChatMessageJSONRequestBody = CreateProjectChatMessageRequest
+type CreateProjectContextChatMessageJSONRequestBody = CreateProjectTopicMessageRequest
+
+// CreateProjectContextChatMessageMultipartRequestBody defines body for CreateProjectContextChatMessage for multipart/form-data ContentType.
+type CreateProjectContextChatMessageMultipartRequestBody CreateProjectContextChatMessageMultipartBody
+
+// SetProjectChatMessagePinJSONRequestBody defines body for SetProjectChatMessagePin for application/json ContentType.
+type SetProjectChatMessagePinJSONRequestBody = ChatImagePin
 
 // MarkProjectChatReadJSONRequestBody defines body for MarkProjectChatRead for application/json ContentType.
 type MarkProjectChatReadJSONRequestBody = MarkProjectChatReadRequest
@@ -1444,7 +1492,7 @@ type ServerInterface interface {
 	// Soft-delete a project chat managed by the current account
 	// (DELETE /v1/projects/{projectId}/chats/{chatId})
 	DeleteProjectChat(w http.ResponseWriter, r *http.Request, projectId ProjectId, chatId ChatId, params DeleteProjectChatParams)
-	// Read one page of a contextual project chat
+	// Read the timeline, a photo discussion, or pinned messages
 	// (GET /v1/projects/{projectId}/chats/{chatId})
 	GetProjectContextChat(w http.ResponseWriter, r *http.Request, projectId ProjectId, chatId ChatId, params GetProjectContextChatParams)
 	// Rename a project chat
@@ -1459,9 +1507,12 @@ type ServerInterface interface {
 	// Remove a removable member from a chat
 	// (DELETE /v1/projects/{projectId}/chats/{chatId}/members/{userId})
 	RemoveProjectChatMember(w http.ResponseWriter, r *http.Request, projectId ProjectId, chatId ChatId, userId openapi_types.UUID)
-	// Send an idempotent message to a contextual project chat
+	// Send an idempotent text message, photo, or photo reply
 	// (POST /v1/projects/{projectId}/chats/{chatId}/messages)
 	CreateProjectContextChatMessage(w http.ResponseWriter, r *http.Request, projectId ProjectId, chatId ChatId)
+	// Pin a message or remove a pin from a project chat
+	// (PUT /v1/projects/{projectId}/chats/{chatId}/messages/{messageId}/pin)
+	SetProjectChatMessagePin(w http.ResponseWriter, r *http.Request, projectId ProjectId, chatId ChatId, messageId openapi_types.UUID)
 	// Advance the current account read marker to a visible chat message
 	// (POST /v1/projects/{projectId}/chats/{chatId}/read)
 	MarkProjectChatRead(w http.ResponseWriter, r *http.Request, projectId ProjectId, chatId ChatId)
@@ -2604,6 +2655,14 @@ func (siw *ServerInterfaceWrapper) ListProjects(w http.ResponseWriter, r *http.R
 		return
 	}
 
+	// ------------- Optional query parameter "chatUnread" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "chatUnread", r.URL.Query(), &params.ChatUnread)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "chatUnread", Err: err})
+		return
+	}
+
 	// ------------- Optional query parameter "status" -------------
 
 	err = runtime.BindQueryParameter("form", true, false, "status", r.URL.Query(), &params.Status)
@@ -3150,6 +3209,22 @@ func (siw *ServerInterfaceWrapper) GetProjectContextChat(w http.ResponseWriter, 
 		return
 	}
 
+	// ------------- Optional query parameter "photoThread" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "photoThread", r.URL.Query(), &params.PhotoThread)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "photoThread", Err: err})
+		return
+	}
+
+	// ------------- Optional query parameter "pinned" -------------
+
+	err = runtime.BindQueryParameter("form", true, false, "pinned", r.URL.Query(), &params.Pinned)
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "pinned", Err: err})
+		return
+	}
+
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.GetProjectContextChat(w, r, projectId, chatId, params)
 	}))
@@ -3369,6 +3444,57 @@ func (siw *ServerInterfaceWrapper) CreateProjectContextChatMessage(w http.Respon
 
 	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		siw.Handler.CreateProjectContextChatMessage(w, r, projectId, chatId)
+	}))
+
+	for _, middleware := range siw.HandlerMiddlewares {
+		handler = middleware(handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
+// SetProjectChatMessagePin operation middleware
+func (siw *ServerInterfaceWrapper) SetProjectChatMessagePin(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "projectId" -------------
+	var projectId ProjectId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "projectId", r.PathValue("projectId"), &projectId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "projectId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "chatId" -------------
+	var chatId ChatId
+
+	err = runtime.BindStyledParameterWithOptions("simple", "chatId", r.PathValue("chatId"), &chatId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "chatId", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "messageId" -------------
+	var messageId openapi_types.UUID
+
+	err = runtime.BindStyledParameterWithOptions("simple", "messageId", r.PathValue("messageId"), &messageId, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "messageId", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, AccountSessionScopes, []string{})
+
+	ctx = context.WithValue(ctx, CsrfHeaderScopes, []string{})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.SetProjectChatMessagePin(w, r, projectId, chatId, messageId)
 	}))
 
 	for _, middleware := range siw.HandlerMiddlewares {
@@ -4689,6 +4815,7 @@ func HandlerWithOptions(si ServerInterface, options StdHTTPServerOptions) http.H
 	m.HandleFunc("POST "+options.BaseURL+"/v1/projects/{projectId}/chats/{chatId}/members", wrapper.AddProjectChatMember)
 	m.HandleFunc("DELETE "+options.BaseURL+"/v1/projects/{projectId}/chats/{chatId}/members/{userId}", wrapper.RemoveProjectChatMember)
 	m.HandleFunc("POST "+options.BaseURL+"/v1/projects/{projectId}/chats/{chatId}/messages", wrapper.CreateProjectContextChatMessage)
+	m.HandleFunc("PUT "+options.BaseURL+"/v1/projects/{projectId}/chats/{chatId}/messages/{messageId}/pin", wrapper.SetProjectChatMessagePin)
 	m.HandleFunc("POST "+options.BaseURL+"/v1/projects/{projectId}/chats/{chatId}/read", wrapper.MarkProjectChatRead)
 	m.HandleFunc("PUT "+options.BaseURL+"/v1/projects/{projectId}/customer", wrapper.AssignProjectCustomer)
 	m.HandleFunc("GET "+options.BaseURL+"/v1/projects/{projectId}/documents", wrapper.ListProjectDocuments)

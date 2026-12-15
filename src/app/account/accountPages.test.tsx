@@ -56,7 +56,7 @@ describe("account route composition", () => {
     expect(screen.getByText("Календарь project-2")).toBeTruthy();
     rerender(await ProjectChatRoute({ params: Promise.resolve({ projectId: "project-2" }) }));
     expect(screen.getByText("Чат project-2")).toBeTruthy();
-    rerender(await ProjectContextChatRoute({ params: Promise.resolve({ chatId: "chat-1", projectId: "project-2" }) }));
+    rerender(await ProjectContextChatRoute({ params: Promise.resolve({ chatId: "chat-1", projectId: "project-2" }), searchParams: Promise.resolve({ photo: "photo-1" }) }));
     expect(screen.getByText("Чат project-2 chat-1")).toBeTruthy();
     rerender(await ProjectDocumentsRoute({ params: Promise.resolve({ projectId: "project-2" }) }));
     expect(screen.getByText("Документы project-2")).toBeTruthy();

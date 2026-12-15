@@ -1,6 +1,7 @@
 export type ProjectStatus = "draft" | "active" | "paused" | "completed" | "pending_deletion" | "archived";
 
 export type ProjectView = {
+  chatUnreadCount?: number;
   adminUserIds?: string[];
   address: string | null;
   autoApproveExpenses: boolean;
@@ -90,6 +91,13 @@ export type ProjectChatMessage = {
   deletedAt: string | null;
   editedAt: string | null;
   id: string;
+  imageId?: string;
+  imageName?: string;
+  imageDeleted?: boolean;
+  imageCanDelete?: boolean;
+  replyCount?: number;
+  pinnedAt?: string;
+  pinnedByUserId?: string;
   projectId: string;
   version: number;
 };
@@ -111,9 +119,12 @@ export type ProjectChatPage = {
   nextCursor: string | null;
   projectId: string;
   context?: ProjectChatContext | null;
+  threadPhoto?: { id: string; name: string; caption: string; deleted: boolean };
+  latestPin?: ProjectChatMessage;
 };
 export type ProjectChatSummary = {
   canManage: boolean;
+  isGeneral?: boolean;
   contextId: string | null;
   contextTitle: string | null;
   contextType?: ProjectChatContextType;

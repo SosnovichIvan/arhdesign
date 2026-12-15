@@ -5,12 +5,11 @@ import { useEffect, useState, type ChangeEvent } from "react";
 
 import { Button, Dialog } from "@/shared/ui";
 
-import { chatImageURL, deleteChatImage, loadChatImages, setChatImagePin, uploadChatImage, type ChatImage, type ChatImagePage, type ChatLocation } from "../api/chatImages";
+import { chatImageURL, deleteChatImage, isChatImageFile, loadChatImages, setChatImagePin, uploadChatImage, type ChatImage, type ChatImagePage, type ChatLocation } from "../api/chatImages";
 
 type PendingUpload = { file: File; key: string };
-const supportedImages = ["image/jpeg", "image/png", "image/gif"];
 
-export function ChatImages({ chatId, projectId }: ChatLocation) {
+export function ChatImages({ chatId, projectId, onDiscuss, onDeleted, mediaRevision }: ChatLocation & { onDiscuss?: (imageId: string) => void; onDeleted?: (imageId: string) => void; mediaRevision?: number }) {
   const [open, setOpen] = useState(false);
   const [page, setPage] = useState<ChatImagePage | null>(null);
   const [revision, setRevision] = useState(0);
@@ -34,7 +33,7 @@ export function ChatImages({ chatId, projectId }: ChatLocation) {
       if (!controller.signal.aborted) setLoadError(errorMessage(reason, "Не удалось загрузить изображения"));
     });
     return () => controller.abort();
-  }, [chatId, open, projectId, revision]);
+  }, [chatId, mediaRevision, open, projectId, revision]);
 
   function reload() {
     setLoadError("");
@@ -62,7 +61,7 @@ export function ChatImages({ chatId, projectId }: ChatLocation) {
     event.currentTarget.value = "";
     if (!file) return;
     setActionError("");
-    if ((file.type && !supportedImages.includes(file.type)) || !/\.(jpe?g|png|gif)$/i.test(file.name) || file.size < 1 || file.size > 10 * 1024 * 1024) {
+    if (!isChatImageFile(file)) {
       setUpload(null);
       setActionError("Выберите изображение JPEG, PNG или GIF размером до 10 МБ");
       return;
@@ -95,14 +94,14 @@ export function ChatImages({ chatId, projectId }: ChatLocation) {
 
   return (
     <details className="border-b border-border px-4 py-3" data-cy="chat-images" onToggle={(event) => setOpen(event.currentTarget.open)}>
-      <summary className="min-h-8 cursor-pointer py-1 text-sm font-medium">Изображения чата</summary>
+      <summary className="min-h-8 cursor-pointer py-1 text-sm font-medium">{onDiscuss ? "Медиа" : "Изображения чата"}</summary>
       {open ? (
         <div className="pt-2">
-          <label className="inline-flex min-h-11 cursor-pointer items-center rounded-full border border-border px-4 text-sm hover:bg-page focus-within:outline-2 focus-within:outline-focus">
+          {!onDiscuss ? <label className="inline-flex min-h-11 cursor-pointer items-center rounded-full border border-border px-4 text-sm hover:bg-page focus-within:outline-2 focus-within:outline-focus">
             <input accept="image/jpeg,image/png,image/gif" aria-label="Прикрепить изображение" className="sr-only" disabled={busy || loadingMore} onChange={pickFile} type="file" />
             {busy && upload ? "Загружаем…" : "Прикрепить изображение"}
-          </label>
-          <p className="mt-2 text-xs text-secondary">JPEG, PNG, GIF · до 10 МБ</p>
+          </label> : null}
+          {!onDiscuss ? <p className="mt-2 text-xs text-secondary">JPEG, PNG, GIF · до 10 МБ</p> : null}
           {status ? <p className="mt-3 text-sm" role="status">{status}</p> : null}
           {actionError ? <p className="mt-3 text-sm text-danger" role="alert">{actionError}</p> : null}
           {upload && !busy ? <Button className="mt-2" onClick={() => void attach(upload)} type="button" variant="secondary">Повторить загрузку</Button> : null}
@@ -119,6 +118,7 @@ export function ChatImages({ chatId, projectId }: ChatLocation) {
                   <p className="mt-2 wrap-anywhere text-xs font-medium">{image.name}</p>
                   {image.pinned ? <p className="mt-1 text-xs text-action">Закреплено</p> : null}
                   <div className="flex flex-wrap gap-x-3">
+                    {onDiscuss ? <Button aria-label={`Обсудить ${image.name}`} onClick={() => onDiscuss(image.id)} type="button" variant="text">Обсудить</Button> : null}
                     <Button aria-label={`${image.pinned ? "Открепить" : "Закрепить"} ${image.name}`} disabled={busy || loadingMore} onClick={() => void mutate(() => setChatImagePin(location, image), image.pinned ? "Изображение откреплено" : "Изображение закреплено")} type="button" variant="text">{image.pinned ? "Открепить" : "Закрепить"}</Button>
                     {image.canDelete ? <Button aria-label={`Удалить ${image.name}`} className="text-danger" disabled={busy || loadingMore} onClick={() => { setActionError(""); setDeleting(image); }} type="button" variant="text">Удалить</Button> : null}
                   </div>
@@ -141,7 +141,7 @@ export function ChatImages({ chatId, projectId }: ChatLocation) {
                 {actionError ? <p className="mt-3 text-sm text-danger" role="alert">{actionError}</p> : null}
                 <div className="mt-5 flex flex-wrap gap-3">
                   <Button data-dialog-initial-focus disabled={busy} onClick={() => setDeleting(null)} type="button" variant="secondary">Отмена</Button>
-                  <Button disabled={busy} onClick={() => void mutate(async () => { await deleteChatImage(location, deleting.id); setDeleting(null); }, "Изображение удалено")} type="button">Удалить</Button>
+                  <Button disabled={busy} onClick={() => void mutate(async () => { await deleteChatImage(location, deleting.id); onDeleted?.(deleting.id); setDeleting(null); }, "Изображение удалено")} type="button">Удалить</Button>
                 </div>
               </div>
             ) : null}

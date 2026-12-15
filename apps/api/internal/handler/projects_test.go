@@ -1,9 +1,12 @@
 package handler
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -18,6 +21,8 @@ import (
 )
 
 type endpointProjectStore struct {
+	pinCommand       project.PinChatMessageCommand
+	pinErr           error
 	create           project.CreateCommand
 	view             project.View
 	items            []project.View
@@ -1654,5 +1659,98 @@ func TestProjectCollaborationEndpointsExposeValidationAndDomainErrors(t *testing
 		if response.Code != http.StatusBadRequest {
 			t.Fatalf("invalid check %d status=%d body=%s", index, response.Code, response.Body.String())
 		}
+	}
+}
+
+func (store *endpointProjectStore) SetProjectChatMessagePin(_ context.Context, command project.PinChatMessageCommand) error {
+	store.pinCommand = command
+	return store.pinErr
+}
+
+func TestProjectChatMediaRoutes(t *testing.T) {
+	const chatID = "00000000-0000-0000-0000-000000000030"
+	base := "/api/v1/projects/" + endpointProjectID + "/chats/" + chatID
+	photoID := uuid.NewString()
+	store := &endpointProjectStore{
+		chatPage:    project.ProjectChatPage{ChatID: chatID, ProjectID: endpointProjectID, CurrentUserID: endpointActorID, ThreadPhoto: &project.ChatThreadPhoto{ID: photoID, Name: "План.png"}},
+		chatMessage: project.ChatMessage{ID: endpointMemberID, ChatID: chatID, ProjectID: endpointProjectID, ImageID: &photoID, Author: project.ChatAuthor{UserID: endpointActorID}},
+	}
+	endpoint := projectEndpointForTest(t, activeAccount(nil), store)
+	mux := accountgenerated.HandlerWithOptions(endpoint, accountgenerated.StdHTTPServerOptions{BaseURL: "/api"})
+	check := func(request *http.Request, code int) *httptest.ResponseRecorder {
+		t.Helper()
+		response := httptest.NewRecorder()
+		mux.ServeHTTP(response, request)
+		if response.Code != code {
+			t.Fatalf("%s %s: %d != %d, %s", request.Method, request.URL.Path, response.Code, code, response.Body.String())
+		}
+		return response
+	}
+	check(authenticatedRequest(http.MethodGet, base+"?photoThread="+photoID+"&pinned=true", ""), http.StatusBadRequest)
+	thread := check(authenticatedRequest(http.MethodGet, base+"?photoThread="+photoID, ""), http.StatusOK)
+	if store.chatQuery.PhotoThread == nil || *store.chatQuery.PhotoThread != photoID || !strings.Contains(thread.Body.String(), "threadPhoto") {
+		t.Fatalf("thread contract: %s", thread.Body.String())
+	}
+	pinURL := base + "/messages/" + endpointMemberID + "/pin"
+	check(authenticatedRequest(http.MethodPut, pinURL, "{}"), http.StatusBadRequest)
+	noCSRF := authenticatedRequest(http.MethodPut, pinURL, `{"pinned":true}`)
+	noCSRF.Header.Del("X-CSRF-Token")
+	check(noCSRF, http.StatusForbidden)
+	check(authenticatedRequest(http.MethodPut, pinURL, `{"pinned":true}`), http.StatusNoContent)
+	if !store.pinCommand.Pinned || store.pinCommand.MessageID != endpointMemberID {
+		t.Fatalf("pin contract: %+v", store.pinCommand)
+	}
+	store.pinErr = project.ErrForbidden
+	check(authenticatedRequest(http.MethodPut, pinURL, `{"pinned":false}`), http.StatusForbidden)
+	store.pinErr = nil
+	check(authenticatedRequest(http.MethodPut, base+"/messages/"+uuid.Nil.String()+"/pin", `{"pinned":true}`), http.StatusBadRequest)
+
+	png, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2GQAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientID := uuid.NewString()
+	upload := func(data []byte) *http.Request {
+		t.Helper()
+		var body bytes.Buffer
+		writer := multipart.NewWriter(&body)
+		if err := writer.WriteField("clientMessageId", clientID); err != nil {
+			t.Fatal(err)
+		}
+		file, err := writer.CreateFormFile("photo", "План.png")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := file.Write(data); err != nil {
+			t.Fatal(err)
+		}
+		if err := writer.Close(); err != nil {
+			t.Fatal(err)
+		}
+		request := authenticatedRequest(http.MethodPost, base+"/messages", body.String())
+		request.Header.Set("Content-Type", writer.FormDataContentType())
+		return request
+	}
+	check(upload([]byte("not an image")), http.StatusBadRequest)
+	malformedMultipart := authenticatedRequest(http.MethodPost, base+"/messages", "malformed")
+	malformedMultipart.Header.Set("Content-Type", "multipart/form-data; boundary=broken")
+	check(malformedMultipart, http.StatusBadRequest)
+	badClientID := authenticatedRequest(http.MethodPost, base+"/messages", "--sample\r\nContent-Disposition: form-data; name=\"clientMessageId\"\r\n\r\nbad\r\n--sample--\r\n")
+	badClientID.Header.Set("Content-Type", "multipart/form-data; boundary=sample")
+	check(badClientID, http.StatusBadRequest)
+	check(upload(png), http.StatusCreated)
+	first := store.chatCommand.Photo
+	check(upload(png), http.StatusCreated)
+	if first == nil || store.chatCommand.Photo == nil || first.ID != store.chatCommand.Photo.ID || first.MediaType != "image/png" || store.chatCommand.Body != "" {
+		t.Fatalf("multipart upload contract: %+v", store.chatCommand)
+	}
+	check(authenticatedRequest(http.MethodPost, base+"/messages", `{"body":"Согласовано","clientMessageId":"`+clientID+`","replyToImageId":"`+photoID+`"}`), http.StatusCreated)
+	if store.chatCommand.ReplyToImageID == nil || *store.chatCommand.ReplyToImageID != photoID {
+		t.Fatalf("reply contract: %+v", store.chatCommand)
+	}
+	pinner := endpointActorID
+	store.chatPage.LatestPin = &project.ChatMessage{ID: endpointMemberID, ChatID: chatID, ProjectID: endpointProjectID, Author: project.ChatAuthor{UserID: endpointActorID}, PinnedBy: &pinner}
+	if result := check(authenticatedRequest(http.MethodGet, base, ""), http.StatusOK); !strings.Contains(result.Body.String(), "pinnedByUserId") || !strings.Contains(result.Body.String(), "latestPin") {
+		t.Fatalf("pin response: %s", result.Body.String())
 	}
 }

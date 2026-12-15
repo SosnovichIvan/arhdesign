@@ -168,11 +168,11 @@ func enqueueTaskAssigneeNotification(ctx context.Context, tx pgx.Tx, projectID, 
 	return nil
 }
 
-func enqueueContextChatNotification(ctx context.Context, tx pgx.Tx, projectID, chatID, messageID, actorID string, notification *project.EventNotification, now time.Time) error {
+func enqueueContextChatNotification(ctx context.Context, tx pgx.Tx, projectID, chatID, messageID, actorID string, notification *project.EventNotification, now time.Time, photoID *string) error {
 	if notification == nil {
 		return nil
 	}
-	if err := insertContextChatAccountNotifications(ctx, tx, projectID, chatID, messageID, actorID, notification, now); err != nil {
+	if err := insertContextChatAccountNotifications(ctx, tx, projectID, chatID, messageID, actorID, notification, now, photoID); err != nil {
 		return err
 	}
 	_, err := tx.Exec(ctx, `
@@ -213,15 +213,19 @@ func insertProjectMemberAccountNotifications(ctx context.Context, tx pgx.Tx, pro
 	return nil
 }
 
-func insertContextChatAccountNotifications(ctx context.Context, tx pgx.Tx, projectID, chatID, messageID, actorID string, notification *project.EventNotification, now time.Time) error {
+func insertContextChatAccountNotifications(ctx context.Context, tx pgx.Tx, projectID, chatID, messageID, actorID string, notification *project.EventNotification, now time.Time, photoID *string) error {
 	title, body := accountNotificationCopy(notification)
+	href := accountNotificationHref(projectID, chatID, notification.MessageType)
+	if photoID != nil {
+		href += "?photo=" + *photoID
+	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO account_notifications(recipient_user_id,project_id,actor_user_id,event_type,event_id,title,body,href,created_at)
-		SELECT membership.user_id,$1::uuid,$4::uuid,$5::text,$3::text,$6::text,$7::text,'/account/projects/' || $1::text || '/chat/' || $2::text,$8::timestamptz
+		SELECT membership.user_id,$1::uuid,$4::uuid,$5::text,$3::text,$6::text,$7::text,$9::text,$8::timestamptz
 		FROM (`+eligibleChatNotificationRecipients+`) membership
 		WHERE membership.project_id=$1::uuid AND membership.chat_id=$2::uuid AND membership.user_id<>$4::uuid
 		ON CONFLICT (recipient_user_id,event_type,event_id) DO NOTHING
-	`, projectID, chatID, messageID, actorID, notification.MessageType, title, body, now)
+	`, projectID, chatID, messageID, actorID, notification.MessageType, title, body, now, href)
 	if err != nil {
 		return fmt.Errorf("insert context chat account notifications: %w", err)
 	}

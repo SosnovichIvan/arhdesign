@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/SosnovichIvan/arhdesign/apps/api/internal/chatimage"
 	"github.com/google/uuid"
 )
 
@@ -14,11 +15,21 @@ type ChatAuthor struct {
 }
 
 type ChatMessage struct {
-	ID, ChatID, ProjectID, Body string
-	Author                      ChatAuthor
-	CreatedAt                   time.Time
-	EditedAt, DeletedAt         *time.Time
-	Version                     int64
+	ID, ChatID, ProjectID, Body  string
+	Author                       ChatAuthor
+	CreatedAt                    time.Time
+	EditedAt, DeletedAt          *time.Time
+	Version                      int64
+	ImageID, ImageName           *string
+	ImageDeleted, ImageCanDelete bool
+	ReplyCount                   int
+	PinnedAt                     *time.Time
+	PinnedBy                     *string
+}
+
+type ChatThreadPhoto struct {
+	ID, Name, Caption string
+	Deleted           bool
 }
 
 type ProjectChatPage struct {
@@ -28,6 +39,8 @@ type ProjectChatPage struct {
 	HasMore                          bool
 	CanSend                          bool
 	Context                          *ChatContext
+	ThreadPhoto                      *ChatThreadPhoto
+	LatestPin                        *ChatMessage
 }
 
 type ChatContext struct {
@@ -39,6 +52,8 @@ type ChatQuery struct {
 	ProjectID, ChatID string
 	PageSize          int
 	BeforeID          *string
+	PhotoThread       *string
+	Pinned            bool
 }
 
 type OpenContextChatRequest struct {
@@ -53,6 +68,8 @@ type OpenContextChatCommand struct {
 
 type CreateChatMessageRequest struct {
 	Body, ClientMessageID, RequestID string
+	ReplyToImageID                   *string
+	Photo                            *chatimage.Upload
 }
 
 type CreateChatMessageCommand struct {
@@ -60,6 +77,15 @@ type CreateChatMessageCommand struct {
 	ProjectID, ChatID, Body, ClientMessageID, RequestID string
 	Now                                                 time.Time
 	Notification                                        *EventNotification
+	ReplyToImageID                                      *string
+	Photo                                               *chatimage.Upload
+}
+
+type PinChatMessageCommand struct {
+	Actor
+	ProjectID, ChatID, MessageID string
+	Pinned                       bool
+	Now                          time.Time
 }
 
 var allowedChatContextTypes = map[string]struct{}{"task": {}, "material": {}, "expense": {}, "document": {}}
@@ -88,11 +114,25 @@ func (service *Service) OpenContextChat(ctx context.Context, actor Actor, projec
 }
 
 func (service *Service) ListContextChat(ctx context.Context, actor Actor, projectID, chatID string, pageSize int, before string) (ProjectChatPage, error) {
+	return service.ListChatView(ctx, actor, projectID, chatID, pageSize, before, nil, false)
+}
+
+func (service *Service) ListChatView(ctx context.Context, actor Actor, projectID, chatID string, pageSize int, before string, photoThread *string, pinned bool) (ProjectChatPage, error) {
 	query, err := chatQuery(actor, projectID, chatID, pageSize, before)
-	if err != nil {
+	if err != nil || (photoThread != nil && (pinned || !validUUID(*photoThread))) {
 		return ProjectChatPage{}, ErrInvalidInput
 	}
+	query.PhotoThread, query.Pinned = photoThread, pinned
 	return service.store.ListProjectContextChat(ctx, query)
+}
+
+func (service *Service) PinChatMessage(ctx context.Context, actor Actor, projectID, chatID, messageID string, pinned bool) error {
+	if !validActorAndProject(actor, projectID) || !validUUID(chatID) || !validUUID(messageID) {
+		return ErrInvalidInput
+	}
+	return service.store.SetProjectChatMessagePin(ctx, PinChatMessageCommand{
+		Actor: actor, ProjectID: projectID, ChatID: chatID, MessageID: messageID, Pinned: pinned, Now: service.now().UTC(),
+	})
 }
 
 func chatQuery(actor Actor, projectID, chatID string, pageSize int, before string) (ChatQuery, error) {
@@ -136,16 +176,28 @@ func (service *Service) SendChatMessage(ctx context.Context, actor Actor, projec
 func (service *Service) SendContextChatMessage(ctx context.Context, actor Actor, projectID, chatID string, request CreateChatMessageRequest) (ChatMessage, error) {
 	body := strings.TrimSpace(request.Body)
 	clientMessageID, clientErr := uuid.Parse(strings.TrimSpace(request.ClientMessageID))
-	if !validActorAndProject(actor, projectID) || !validUUID(chatID) || clientErr != nil || clientMessageID == uuid.Nil || len([]rune(body)) < 1 || len([]rune(body)) > 5000 || len(request.RequestID) < 8 || len(request.RequestID) > 100 {
+	if !validActorAndProject(actor, projectID) || !validUUID(chatID) || clientErr != nil || clientMessageID == uuid.Nil ||
+		(body == "" && request.Photo == nil) || len([]rune(body)) > 5000 || len(request.RequestID) < 8 || len(request.RequestID) > 100 ||
+		(request.ReplyToImageID != nil && (request.Photo != nil || !validUUID(*request.ReplyToImageID))) {
 		return ChatMessage{}, ErrInvalidInput
 	}
-	notification, err := service.eventNotification("project.context_chat.message_created", "Новое сообщение в обсуждении проекта\nОт: "+actorDisplayName(actor)+" (@"+actor.Login+")\n\n"+notificationPreview(body, 3000))
+	title, preview := "Новое сообщение в обсуждении проекта", body
+	switch {
+	case request.ReplyToImageID != nil:
+		title = "Новый ответ на фото в чате проекта"
+	case request.Photo != nil:
+		title = "Новое фото в чате проекта"
+		if preview == "" {
+			preview = request.Photo.Name
+		}
+	}
+	notification, err := service.eventNotification("project.context_chat.message_created", title+"\nОт: "+actorDisplayName(actor)+" (@"+actor.Login+")\n\n"+notificationPreview(preview, 3000))
 	if err != nil {
 		return ChatMessage{}, err
 	}
 	return service.store.CreateProjectContextChatMessage(ctx, CreateChatMessageCommand{
 		Actor: actor, ProjectID: projectID, ChatID: chatID, Body: body,
 		ClientMessageID: clientMessageID.String(), RequestID: request.RequestID, Now: service.now().UTC(),
-		Notification: notification,
+		Notification: notification, Photo: request.Photo, ReplyToImageID: request.ReplyToImageID,
 	})
 }
