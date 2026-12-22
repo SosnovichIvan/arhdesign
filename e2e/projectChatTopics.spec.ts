@@ -22,10 +22,11 @@ test("project photo threads, pins and topic permissions work in the cabinet", as
     ...message, id: "uploaded-message", imageId: "uploaded-photo", imageName: "План.png", body: "",
     createdAt: "2026-12-10T10:02:00Z",
   };
+  const secondPhoto = { ...uploadedPhoto, id: "second-message", imageId: "second-photo", imageName: "Разрез.png", createdAt: "2026-12-10T10:03:00Z" };
+  const sentPhotos: typeof uploadedPhoto[] = [];
   const view = { chatId, projectId, canSend: true, currentUserId: authorId, hasMore: false, nextCursor: null };
   let replySent = false;
   let pinned = false;
-  let photoSent = false;
   await page.route("**/api/v1/**", async route => {
     const url = new URL(route.request().url());
     const method = route.request().method();
@@ -52,8 +53,10 @@ test("project photo threads, pins and topic permissions work in the cabinet", as
         const multipart = route.request().postDataBuffer();
         expect(multipart?.includes(png)).toBe(true);
         expect(multipart?.toString()).toContain('name="clientMessageId"');
-        photoSent = true;
-        return route.fulfill({ status: 201, json: uploadedPhoto });
+        const uploaded = [uploadedPhoto, secondPhoto][sentPhotos.length];
+        expect(multipart?.toString()).toContain(`filename="${uploaded.imageName}"`);
+        sentPhotos.push(uploaded);
+        return route.fulfill({ status: 201, json: uploaded });
       }
       expect(route.request().postDataJSON()).toMatchObject({ replyToImageId: photoId, body: reply.body });
       replySent = true;
@@ -65,7 +68,7 @@ test("project photo threads, pins and topic permissions work in the cabinet", as
       } });
       const row = { ...message, replyCount: replySent ? 1 : 0, pinnedAt: pinned ? message.createdAt : undefined, pinnedByUserId: pinned ? authorId : undefined };
       return route.fulfill({ json: {
-        ...view, messages: url.searchParams.has("pinned") ? (pinned ? [row] : []) : (photoSent ? [row, uploadedPhoto] : [row]),
+        ...view, messages: url.searchParams.has("pinned") ? (pinned ? [row] : []) : [row, ...sentPhotos],
         latestPin: pinned ? row : undefined,
       } });
     }
@@ -97,9 +100,11 @@ test("project photo threads, pins and topic permissions work in the cabinet", as
   await expect(dialog).toBeHidden();
   await expect(page.getByRole("button", { name: "Обсудить · 1" })).toBeVisible();
 
-  await page.getByLabel("Выбрать файл фото").setInputFiles({ name: uploadedPhoto.imageName, mimeType: "image/png", buffer: png });
+  await page.getByLabel("Выбрать файлы фото").setInputFiles([uploadedPhoto, secondPhoto].map(({ imageName }) => ({ name: imageName, mimeType: "image/png", buffer: png })));
+  await expect(page.getByRole("list", { name: "Прикреплённые фото" }).getByRole("listitem")).toHaveCount(2);
   await page.getByRole("button", { name: "Отправить сообщение" }).click();
-  await page.getByRole("button", { name: "Открыть фото «План.png»" }).click();
+  await expect(page.getByRole("button", { name: `Открыть фото «${secondPhoto.imageName}»` })).toBeVisible();
+  await page.getByRole("button", { name: `Открыть фото «${uploadedPhoto.imageName}»` }).click();
   const preview = page.getByRole("dialog", { name: "Просмотр фото" });
   await expect(preview.getByRole("img", { name: uploadedPhoto.imageName })).toBeVisible();
   await expect.poll(() => preview.getByRole("img").evaluate((image: HTMLImageElement) => image.naturalWidth)).toBeGreaterThan(0);

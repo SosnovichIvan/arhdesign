@@ -32,7 +32,7 @@ export async function loadChatImages(location: ChatLocation, cursor?: string, si
   return response.json() as Promise<ChatImagePage>;
 }
 
-export async function uploadChatImage(location: ChatLocation, file: File, key: string) {
+export async function uploadChatImage(location: ChatLocation, file: File, key: string, signal?: AbortSignal) {
   const response = await fetch(chatImageURL(location), {
     method: "POST",
     credentials: "same-origin",
@@ -43,6 +43,7 @@ export async function uploadChatImage(location: ChatLocation, file: File, key: s
       "X-File-Name": `UTF-8''${encodeURIComponent(file.name)}`,
     },
     body: file,
+    signal,
   });
   if (!response.ok) throw new Error(await readApiError(response, "Не удалось прикрепить изображение"));
 }
