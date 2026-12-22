@@ -155,6 +155,11 @@ func (store *endpointAccountStore) SetVerificationChannel(_ context.Context, sel
 
 func accountEndpointForTest(t *testing.T, store account.Store) *AccountEndpoint {
 	t.Helper()
+	return accountEndpointForTestAt(t, store, time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC))
+}
+
+func accountEndpointForTestAt(t *testing.T, store account.Store, now time.Time) *AccountEndpoint {
+	t.Helper()
 	tokens, err := account.NewTokenManager(bytes.Repeat([]byte{1}, 32), 1)
 	if err != nil {
 		t.Fatal(err)
@@ -163,7 +168,7 @@ func accountEndpointForTest(t *testing.T, store account.Store) *AccountEndpoint 
 	if err != nil {
 		t.Fatal(err)
 	}
-	service, err := account.NewService(store, tokens, cipher, "https://designer-svetlana.ru", "from@example.com", func() time.Time { return time.Date(2026, 9, 22, 12, 0, 0, 0, time.UTC) })
+	service, err := account.NewService(store, tokens, cipher, "https://designer-svetlana.ru", "from@example.com", func() time.Time { return now })
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -493,8 +498,9 @@ func TestRefreshAndLogoutRotateAndClearCookies(t *testing.T) {
 		t.Fatal(err)
 	}
 	view := account.AccountView{ID: "00000000-0000-0000-0000-000000000001", Login: "sveta.design", Email: "sveta@example.com", FirstName: "Светлана", ProfessionalRoleCode: "designer", ProfessionalRoleName: "Дизайнер", Status: "active", Version: 1}
-	store := &endpointAccountStore{loginFound: true, loginAccount: account.LoginAccount{AccountView: view, PasswordHash: hash.PHC, SecurityVersion: 1}, rotationAccount: account.LoginAccount{AccountView: view, SecurityVersion: 1, RememberMe: true, RefreshExpiresAt: time.Now().Add(90 * 24 * time.Hour)}}
-	endpoint := accountEndpointForTest(t, store)
+	now := time.Now()
+	store := &endpointAccountStore{loginFound: true, loginAccount: account.LoginAccount{AccountView: view, PasswordHash: hash.PHC, SecurityVersion: 1}, rotationAccount: account.LoginAccount{AccountView: view, SecurityVersion: 1, RememberMe: true, RefreshExpiresAt: now.Add(90 * 24 * time.Hour)}}
+	endpoint := accountEndpointForTestAt(t, store, now)
 	login := httptest.NewRecorder()
 	loginRequest := httptest.NewRequest(http.MethodPost, "/api/v1/auth/login", strings.NewReader(`{"identifier":"sveta.design","password":"Надёжный пароль 2026!","rememberMe":true}`))
 	loginRequest.Header.Set("Content-Type", "application/json")
