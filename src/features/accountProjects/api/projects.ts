@@ -213,7 +213,7 @@ export async function loadProjectContextChat(projectId: string, chatId: string, 
   return response.json() as Promise<ProjectChatPage>;
 }
 
-export async function sendProjectContextChatMessage(projectId: string, chatId: string, body: string, clientMessageId: string, options?: { photo?: File; replyToImageId?: string }): Promise<ProjectChatMessage> {
+export async function sendProjectContextChatMessage(projectId: string, chatId: string, body: string, clientMessageId: string, options?: { photo?: File; replyToImageId?: string; signal?: AbortSignal }): Promise<ProjectChatMessage> {
   const headers: Record<string, string> = { "X-CSRF-Token": csrfToken() };
   let payload: BodyInit;
   if (options?.photo) {
@@ -227,7 +227,7 @@ export async function sendProjectContextChatMessage(projectId: string, chatId: s
     headers["Content-Type"] = "application/json";
   }
   const response = await fetch(`/api/v1/projects/${encodeURIComponent(projectId)}/chats/${encodeURIComponent(chatId)}/messages`, {
-    body: payload, credentials: "same-origin", headers, method: "POST",
+    body: payload, credentials: "same-origin", headers, method: "POST", signal: options?.signal,
   });
   if (!response.ok) throw new ProjectApiError(await readApiError(response, response.status === 409 ? "Сообщение уже было отправлено с другим текстом" : "Не удалось отправить сообщение"), response.status);
   return response.json() as Promise<ProjectChatMessage>;

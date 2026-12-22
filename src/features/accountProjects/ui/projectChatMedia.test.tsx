@@ -25,7 +25,7 @@ const topic = { id: chatId, name: "Визуализации", canManage: false, 
 const blank: ChatPage = { chatId, projectId, canSend: true, currentUserId: "member", messages: [], hasMore: false, nextCursor: null };
 const image = () => new File(["photo"], "Гостиная.png", { type: "image/png" });
 
-function chatApi(handle?: (url: URL, init?: RequestInit) => Response | undefined) {
+function chatApi(handle?: (url: URL, init?: RequestInit) => Response | Promise<Response> | undefined) {
   const mock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
     const url = new URL(String(input), window.location.origin);
     const response = handle?.(url, init);
@@ -98,7 +98,7 @@ describe("project chat media", () => {
     fireEvent.change(input, { target: { files: [new File(["bad"], "plan.txt", { type: "text/plain" })] } });
     expect(screen.getByRole("alert").textContent).toContain("JPEG");
     fireEvent.change(input, { target: { files: [image()] } });
-    fireEvent.click(screen.getByRole("button", { name: "Убрать фото" }));
+    fireEvent.click(screen.getByRole("button", { name: "Убрать фото «Гостиная.png»" }));
     expect((send as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(screen.getByRole("button", { name: "Прикрепить фото" }));
     fireEvent.change(input, { target: { files: [image()] } });
@@ -108,6 +108,71 @@ describe("project chat media", () => {
     await screen.findByRole("button", { name: "Открыть фото «Кухня.png»" });
     expect(keys).toHaveLength(2);
     expect(keys[0]).toBe(keys[1]);
+  });
+
+  it("keeps selected photos in order and retries the remaining files with their original keys", async () => {
+    const calls: { name: string; caption: string; key: string }[] = [];
+    let fail = true;
+    chatApi((url, init) => {
+      if (!url.pathname.endsWith("/messages")) return;
+      const data = init?.body as FormData;
+      const file = data.get("photo") as File;
+      const caption = String(data.get("body"));
+      const key = String(data.get("clientMessageId"));
+      calls.push({ name: file.name, caption, key });
+      if (fail && file.name === "Кухня.png") return Response.json({ error: { message: "Загрузка прервалась" } }, { status: 503 });
+      return Response.json({ ...photoMessage, id: key, imageId: key, imageName: file.name, body: caption }, { status: 201 });
+    });
+    mount();
+    const input = await screen.findByLabelText<HTMLInputElement>("Выбрать файлы фото");
+    expect(input.multiple).toBe(true);
+    const file = (name: string) => new File(["photo"], name, { type: "image/png" });
+    fireEvent.change(input, { target: { files: [file("План.png"), file("Кухня.png"), new File(["bad"], "info.txt")] } });
+    const selection = screen.getByRole("list", { name: "Прикреплённые фото" });
+    expect(within(selection).getAllByRole("listitem")).toHaveLength(2);
+    expect(screen.getByRole("alert").textContent).toContain("info.txt");
+    fireEvent.change(input, { target: { files: [file("Фасад.png"), file("Лишнее.png")] } });
+    fireEvent.click(within(selection).getByRole("button", { name: "Убрать фото «Лишнее.png»" }));
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "Прикрепить фото" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Сообщение" }), { target: { value: "Для согласования" } });
+    const send = screen.getByRole("button", { name: "Отправить сообщение" });
+    fireEvent.click(send);
+    await screen.findByText("Загрузка прервалась");
+    expect(await screen.findByRole("button", { name: "Открыть фото «План.png»" })).toBeTruthy();
+    expect(within(selection).getAllByRole("listitem")).toHaveLength(2);
+    expect(calls.map(({ name, caption }) => [name, caption])).toEqual([["План.png", "Для согласования"], ["Кухня.png", ""]]);
+
+    fail = false;
+    fireEvent.click(send);
+    await screen.findByRole("button", { name: "Открыть фото «Фасад.png»" });
+    expect(calls.map(call => call.name)).toEqual(["План.png", "Кухня.png", "Кухня.png", "Фасад.png"]);
+    expect(calls[2].key).toBe(calls[1].key);
+    expect(new Set(calls.map(call => call.key)).size).toBe(3);
+    expect(screen.queryByRole("list", { name: "Прикреплённые фото" })).toBeNull();
+  });
+
+  it("stops the upload queue when switching to another chat", async () => {
+    let signal: AbortSignal | undefined;
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>(resolve => { finish = resolve; });
+    const api = chatApi((url, init) => {
+      if (url.pathname.endsWith("/chats")) return Response.json({ items: [topic, { ...topic, id: "other", name: "Материалы" }], canCreate: false });
+      if (url.pathname.endsWith("/other")) return Response.json({ ...blank, chatId: "other" });
+      if (init?.method !== "POST" || !url.pathname.endsWith("/messages")) return;
+      signal = init.signal ?? undefined;
+      return pending;
+    });
+    mount();
+    const input = await screen.findByLabelText("Выбрать файлы фото");
+    fireEvent.change(input, { target: { files: [image(), new File(["photo"], "Схема.png")] } });
+    fireEvent.click(screen.getByRole("button", { name: "Отправить сообщение" }));
+    expect(signal?.aborted).toBe(false);
+    fireEvent.click(screen.getByRole("link", { name: /Материалы/ }));
+    await screen.findByRole("heading", { name: "Материалы" });
+    expect(signal?.aborted).toBe(true);
+    await act(async () => finish(Response.json(photoMessage)));
+    expect(api.mock.calls.filter(([url, init]) => String(url).endsWith("/messages") && init?.method === "POST")).toHaveLength(1);
+    expect(screen.queryByRole("list", { name: "Прикреплённые фото" })).toBeNull();
   });
 
   it("opens a photo discussion directly, retries loading and keeps replies to a deleted photo", async () => {

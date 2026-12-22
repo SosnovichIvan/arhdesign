@@ -1,13 +1,14 @@
 "use client";
 
 import Link from "next/link";
-import { ChatImages, deleteChatImage, isChatImageFile } from "@/features/chatImages";
-import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type FormEvent, type KeyboardEvent } from "react";
+import { ChatImages, deleteChatImage } from "@/features/chatImages";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 
-import { Autocomplete, Button, Dialog, IconButton, Input, Textarea, type AutocompleteOption } from "@/shared/ui";
+import { Autocomplete, Button, Dialog, IconButton, Input, type AutocompleteOption } from "@/shared/ui";
 
-import { addProjectChatMember, createProjectChat, deleteProjectChat, loadProject, loadProjectChatMembers, loadProjectChats, loadProjectContextChat, loadProjectMembers, markProjectChatRead, ProjectApiError, removeProjectChatMember, sendProjectContextChatMessage, setProjectChatMessagePin, updateProjectChat } from "../api/projects";
+import { addProjectChatMember, createProjectChat, deleteProjectChat, loadProject, loadProjectChatMembers, loadProjectChats, loadProjectContextChat, loadProjectMembers, markProjectChatRead, ProjectApiError, removeProjectChatMember, setProjectChatMessagePin, updateProjectChat } from "../api/projects";
 import type { ProjectChatMemberList, ProjectChatMessage, ProjectChatPage as ChatPageData, ProjectChatSummary, ProjectMember, ProjectView } from "../model/types";
+import { ProjectChatComposer } from "./projectChatComposer";
 import { ProjectChatSwitcher } from "./projectChatDirectory";
 import { mergeProjectChatMessages, ProjectChatMessageItem } from "./projectChatMessages";
 import { ProjectChatPins, ProjectChatThread } from "./projectChatPanels";
@@ -21,16 +22,13 @@ export function ProjectChatPage({ chatId, photoId, projectId }: Readonly<{ chatI
   const [chat, setChat] = useState<ChatPageData | null>(null);
   const [state, setState] = useState<"loading" | "ready" | "error">("loading");
   const [error, setError] = useState("");
-  const [draft, setDraft] = useState("");
-  const [attachment, setAttachment] = useState<File | null>(null);
   const [mediaRevision, setMediaRevision] = useState(0);
   const [thread, setThread] = useState<string | null>(photoId ?? null);
   const [showPins, setShowPins] = useState(false);
   const [removingPhoto, setRemovingPhoto] = useState<{ id: string; name: string } | null>(null);
   const [mediaBusy, setMediaBusy] = useState(false);
   const [mediaError, setMediaError] = useState("");
-  const [sending, setSending] = useState(false);
-  const [sendError, setSendError] = useState("");
+  const [chatOpenError, setChatOpenError] = useState("");
   const [createOpen, setCreateOpen] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
 	const [settingsChatId, setSettingsChatId] = useState("");
@@ -39,8 +37,6 @@ export function ProjectChatPage({ chatId, photoId, projectId }: Readonly<{ chatI
   const [unavailableChat, setUnavailableChat] = useState(false);
   const [mobileDetail, setMobileDetail] = useState(Boolean(chatId));
   const bottomRef = useRef<HTMLDivElement>(null);
-  const uploadRef = useRef<HTMLInputElement>(null);
-  const messageKeyRef = useRef<string | null>(null);
   const activeChatRef = useRef(chatId ?? "");
   const selectionVersion = useRef(0);
   const workspaceKeyRef = useRef("");
@@ -145,9 +141,8 @@ export function ProjectChatPage({ chatId, photoId, projectId }: Readonly<{ chatI
   async function selectChat(id: string) {
     const selection = ++selectionVersion.current;
     activeChatRef.current = id;
-    setSelectedId(id); setChat(null); setSendError(""); setMediaError(""); setMobileDetail(true);
-    setThread(null); setShowPins(false); setRemovingPhoto(null); setDraft(""); setAttachment(null);
-    messageKeyRef.current = null;
+    setSelectedId(id); setChat(null); setChatOpenError(""); setMediaError(""); setMobileDetail(true);
+    setThread(null); setShowPins(false); setRemovingPhoto(null);
     try {
       const page = await loadConversation(id);
       if (selection !== selectionVersion.current) return;
@@ -155,7 +150,7 @@ export function ProjectChatPage({ chatId, photoId, projectId }: Readonly<{ chatI
       setChats((items) => items.map((item) => item.id === id ? { ...item, unreadCount: 0 } : item));
       window.history.pushState(window.history.state, "", chatPath(projectId, id));
     } catch (reason) {
-      if (selection === selectionVersion.current) setSendError(reason instanceof Error ? reason.message : "Не удалось открыть чат");
+      if (selection === selectionVersion.current) setChatOpenError(reason instanceof Error ? reason.message : "Не удалось открыть чат");
     }
   }
 
@@ -228,20 +223,6 @@ export function ProjectChatPage({ chatId, photoId, projectId }: Readonly<{ chatI
     );
   }
 
-  function pickPhoto(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.currentTarget.files?.[0];
-    event.currentTarget.value = "";
-    if (!file) return;
-    messageKeyRef.current = null;
-    if (!isChatImageFile(file)) {
-      setAttachment(null);
-      setSendError("Выберите фото JPEG, PNG или GIF размером до 10 МБ.");
-      return;
-    }
-    setSendError("");
-    setAttachment(file);
-  }
-
 	function openChatSettings(item: ProjectChatSummary) {
 		setSettingsChatId(item.id);
 		setSettingsOpen(true);
@@ -272,28 +253,13 @@ export function ProjectChatPage({ chatId, photoId, projectId }: Readonly<{ chatI
 		}
 	}
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    const body = draft.trim();
-    const id = selectedId;
-    if ((!body && !attachment) || sending || !chat?.canSend || !id) return;
-    setSending(true); setSendError("");
-    messageKeyRef.current ??= crypto.randomUUID();
-    try {
-      const message = attachment
-        ? await sendProjectContextChatMessage(projectId, id, body, messageKeyRef.current, { photo: attachment })
-        : await sendProjectContextChatMessage(projectId, id, body, messageKeyRef.current);
-      if (activeChatRef.current !== id) return;
-      setChat(current => current?.chatId === id ? { ...current, messages: mergeProjectChatMessages(current.messages, [message]) } : current);
-      setDraft(""); setAttachment(null); messageKeyRef.current = null;
-      if (attachment) setMediaRevision(value => value + 1);
-      requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: "end" }));
-    } catch (reason) {
-      if (activeChatRef.current === id) setSendError(reason instanceof Error ? reason.message : "Не удалось отправить сообщение");
-    } finally { setSending(false); }
+  function showSentMessages(messages: ProjectChatMessage[]) {
+    if (activeChatRef.current !== selectedId) return;
+    setChat(current => current?.chatId === selectedId ? { ...current, messages: mergeProjectChatMessages(current.messages, messages) } : current);
+    if (messages.some(message => message.imageId)) setMediaRevision(value => value + 1);
+    requestAnimationFrame(() => bottomRef.current?.scrollIntoView({ block: "end" }));
   }
 
-  function handleKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) { event.preventDefault(); event.currentTarget.form?.requestSubmit(); } }
   async function loadOlder() {
     if (!chat?.nextCursor || !selectedId) return;
     try {
@@ -309,7 +275,7 @@ export function ProjectChatPage({ chatId, photoId, projectId }: Readonly<{ chatI
     <nav aria-label="Хлебные крошки" className="flex flex-wrap items-center gap-2 text-xs text-secondary"><Link className="hover:text-primary" href="/account/chats/projects">Чаты проектов</Link><span>/</span><Link className="truncate hover:text-primary" href={`/account/projects/${encodeURIComponent(projectId)}`}>{project.name}</Link><span>/</span><span aria-current="page">Чаты</span></nav>
     <p aria-atomic="true" className="sr-only" role="status">{arrivalNotice}</p>
 		{error ? <p className="mt-5 border border-danger/40 bg-surface p-3 text-sm text-danger" role="alert">{error}</p> : null}
-		{sendError && !chat ? <p className="mt-5 border border-danger/40 bg-surface p-3 text-sm text-danger" role="alert">{sendError}</p> : null}
+		{chatOpenError && !chat ? <p className="mt-5 border border-danger/40 bg-surface p-3 text-sm text-danger" role="alert">{chatOpenError}</p> : null}
     <div className="mt-7 grid min-h-[680px] overflow-hidden border border-border bg-surface tablet:grid-cols-[280px_minmax(0,1fr)] desktop:grid-cols-[300px_minmax(0,1fr)]">
       <aside className={`${mobileDetail ? "hidden" : "block"} border-b border-border tablet:block tablet:border-b-0 tablet:border-r`} aria-label="Список чатов">
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border p-4">
@@ -341,16 +307,7 @@ export function ProjectChatPage({ chatId, photoId, projectId }: Readonly<{ chatI
             <div ref={bottomRef} />
           </div>
           {mediaError && !removingPhoto ? <p className="px-4 pb-2 text-sm text-danger" role="alert">{mediaError}</p> : null}
-          {chat.canSend ? <form className="border-t border-border p-3 tablet:p-4" onSubmit={submit}>
-            {attachment ? <div className="mb-2 flex items-center justify-between gap-2 text-sm"><span className="wrap-anywhere">{attachment.name}</span><Button disabled={sending} onClick={() => { setAttachment(null); messageKeyRef.current = null; }} type="button" variant="text">Убрать фото</Button></div> : null}
-            <div className="flex items-end gap-1 border border-border bg-page px-2 py-2 focus-within:border-field-focus tablet:gap-3">
-              <input accept="image/jpeg,image/png,image/gif" aria-label="Выбрать файл фото" className="hidden" onChange={pickPhoto} ref={uploadRef} type="file" />
-              <IconButton aria-label="Прикрепить фото" className="size-11 shrink-0" disabled={sending} onClick={() => uploadRef.current?.click()} tooltip="Прикрепить фото"><PlusIcon /></IconButton>
-              <Textarea aria-label="Сообщение" className="min-h-12 min-w-0 flex-1 resize-none border-0 px-1 py-2" data-cy="project-chat-message" disabled={sending} maxLength={5000} onChange={(event) => { setDraft(event.target.value); messageKeyRef.current = null; }} onKeyDown={handleKeyDown} placeholder={attachment ? "Добавьте подпись…" : "Напишите сообщение…"} rows={2} value={draft} />
-              <IconButton aria-label="Отправить сообщение" className="size-11 shrink-0 border-icon-button-border bg-icon-button text-icon-button-text" data-cy="send-project-chat" disabled={(!draft.trim() && !attachment) || sending} tooltip="Отправить" type="submit"><SendIcon /></IconButton>
-            </div>
-            {sendError ? <p className="mt-3 text-sm text-danger" role="alert">{sendError}</p> : null}
-          </form> : null}
+          {chat.canSend ? <ProjectChatComposer chatId={selected.id} key={`${projectId}:${selected.id}`} onSent={showSentMessages} projectId={projectId} /> : null}
           {thread ? <ProjectChatThread chatId={selected.id} key={thread} onClose={closeDiscussion} onReply={() => void reloadTimeline(selected.id).catch(() => undefined)} photoId={thread} projectId={projectId} /> : null}
           {showPins ? <ProjectChatPins chatId={selected.id} onClose={() => setShowPins(false)} onDiscuss={discuss} onJump={jumpToMessage} projectId={projectId} /> : null}
           {removingPhoto ? <Dialog isOpen label="Удалить фото" onClose={() => { if (!mediaBusy) setRemovingPhoto(null); }}>
@@ -435,9 +392,7 @@ function chatPath(projectId: string, chatId: string) {
 const contextSegment = { task: "tasks", material: "materials", expense: "finances", document: "documents" } as const;
 
 function contextTypeLabel(type?:"task"|"material"|"expense"|"document"){return type?({document:"Документ",expense:"Расход",material:"Материал",task:"Задача"})[type]:"Проект"}
-function PlusIcon(){return <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 20 20"><path d="M10 4v12M4 10h12" stroke="currentColor" strokeLinecap="round" strokeWidth="1.5"/></svg>}
 function SettingsIcon(){return <svg aria-hidden="true" className="size-3.5" fill="none" viewBox="0 0 20 20"><path d="M8.6 3.2h2.8l.5 1.7 1.4.8 1.8-.4 1.4 2.4-1.2 1.3v1.9l1.2 1.3-1.4 2.4-1.8-.4-1.4.8-.5 1.7H8.6L8.1 15l-1.4-.8-1.8.4-1.4-2.4 1.2-1.3V9L3.5 7.7l1.4-2.4 1.8.4 1.4-.8.5-1.7Z" stroke="currentColor"/><circle cx="10" cy="10" r="2.3" stroke="currentColor"/></svg>}
 function TrashIcon(){return <svg aria-hidden="true" className="size-3.5" fill="none" viewBox="0 0 20 20"><path d="M4.5 6h11M8 3.5h4M6.5 6l.6 10h5.8l.6-10M8.5 8.5v5M11.5 8.5v5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.4"/></svg>}
 function ChatIcon(){return <svg aria-hidden="true" className="mx-auto size-8 text-secondary" fill="none" viewBox="0 0 32 32"><path d="M5 6.5h22v15H14l-7 5v-5H5z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.5"/></svg>}
-function SendIcon(){return <svg aria-hidden="true" className="size-4" fill="none" viewBox="0 0 24 24"><path d="m4 5 16 7-16 7 3-7-3-7Z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.6"/><path d="M7 12h13" stroke="currentColor" strokeLinecap="round" strokeWidth="1.6"/></svg>}
 function BackIcon(){return <svg aria-hidden="true" className="size-5" fill="none" viewBox="0 0 20 20"><path d="m12.5 4.5-5.5 5.5 5.5 5.5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.5"/></svg>}
