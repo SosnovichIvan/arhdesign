@@ -80,7 +80,7 @@ it("loads private images with retries, previews, uploads, pins, and deletes", as
   expect(within(preview).getByRole("alert").textContent).toContain("не загрузилось");
   fireEvent.click(within(preview).getByRole("button", { name: "Закрыть просмотр" }));
 
-  const input = screen.getByLabelText("Прикрепить изображение");
+  const input = screen.getByLabelText("Прикрепить изображения");
   fireEvent.change(input, { target: { files: [] } });
   fireEvent.change(input, { target: { files: [new File(["exe"], "bad.exe", { type: "application/octet-stream" })] } });
   await screen.findByText(/Выберите изображение JPEG/);
@@ -104,6 +104,40 @@ it("loads private images with retries, previews, uploads, pins, and deletes", as
   fireEvent.click(within(deletion).getByRole("button", { name: "Удалить" }));
   await screen.findByText("Изображение удалено");
   await waitFor(() => expect(screen.queryByRole("button", { name: "Просмотреть Кухня.png" })).toBeNull());
+});
+
+it("uploads multiple images in a direct chat and retries only failed files", async () => {
+  const images: ChatImage[] = [];
+  const calls: { name: string; key: string | null }[] = [];
+  let fail = true;
+  vi.stubGlobal("fetch", vi.fn(async (_input: string, init?: RequestInit) => {
+    if (init?.method !== "POST") return json({ items: images });
+    const name = (init.body as File).name;
+    const key = new Headers(init.headers).get("Idempotency-Key");
+    calls.push({ name, key });
+    if (fail && name === "Кухня.png") return json({ error: { message: "Сбой соединения" } }, 503);
+    const image = { id: key!, name, width: 64, height: 32, pinned: false, canDelete: true };
+    images.push(image);
+    return json(image, 201);
+  }));
+
+  const { container } = render(<ChatImages chatId="direct" />);
+  const gallery = container.querySelector("details")!;
+  gallery.open = true;
+  fireEvent(gallery, new Event("toggle"));
+  const input = await screen.findByLabelText<HTMLInputElement>("Прикрепить изображения");
+  expect(input.multiple).toBe(true);
+  fireEvent.change(input, { target: { files: ["План.png", "Кухня.png", "Фасад.png"].map(name => new File(["photo"], name)) } });
+  await screen.findByRole("button", { name: "Просмотреть План.png" });
+  await screen.findByRole("button", { name: "Просмотреть Фасад.png" });
+  expect(screen.getByRole("alert").textContent).toContain("Кухня.png");
+
+  fail = false;
+  fireEvent.click(screen.getByRole("button", { name: "Повторить загрузку" }));
+  await screen.findByRole("button", { name: "Просмотреть Кухня.png" });
+  expect(calls.map(call => call.name)).toEqual(["План.png", "Кухня.png", "Фасад.png", "Кухня.png"]);
+  expect(calls[3].key).toBe(calls[1].key);
+  expect(new Set(calls.map(call => call.key)).size).toBe(3);
 });
 
 function json(value: unknown, status = 200) {

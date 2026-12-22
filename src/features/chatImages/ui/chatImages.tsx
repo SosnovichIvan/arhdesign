@@ -1,13 +1,12 @@
 "use client";
 
 import Image from "next/image";
-import { useEffect, useState, type ChangeEvent } from "react";
+import { useEffect, useRef, useState, type ChangeEvent } from "react";
 
 import { Button, Dialog } from "@/shared/ui";
 
-import { chatImageURL, deleteChatImage, isChatImageFile, loadChatImages, setChatImagePin, uploadChatImage, type ChatImage, type ChatImagePage, type ChatLocation } from "../api/chatImages";
-
-type PendingUpload = { file: File; key: string };
+import { chatImageURL, deleteChatImage, loadChatImages, setChatImagePin, uploadChatImage, type ChatImage, type ChatImagePage, type ChatLocation } from "../api/chatImages";
+import { prepareChatImageSelection, type ChatImageUpload } from "../model/chatImageSelection";
 
 export function ChatImages({ chatId, projectId, onDiscuss, onDeleted, mediaRevision }: ChatLocation & { onDiscuss?: (imageId: string) => void; onDeleted?: (imageId: string) => void; mediaRevision?: number }) {
   const [open, setOpen] = useState(false);
@@ -18,7 +17,8 @@ export function ChatImages({ chatId, projectId, onDiscuss, onDeleted, mediaRevis
   const [loadError, setLoadError] = useState("");
   const [actionError, setActionError] = useState("");
   const [status, setStatus] = useState("");
-  const [upload, setUpload] = useState<PendingUpload | null>(null);
+  const [uploads, setUploads] = useState<ChatImageUpload[]>([]);
+  const uploadRequest = useRef<AbortController | null>(null);
   const [preview, setPreview] = useState<ChatImage | null>(null);
   const [previewError, setPreviewError] = useState(false);
   const [deleting, setDeleting] = useState<ChatImage | null>(null);
@@ -34,6 +34,8 @@ export function ChatImages({ chatId, projectId, onDiscuss, onDeleted, mediaRevis
     });
     return () => controller.abort();
   }, [chatId, mediaRevision, open, projectId, revision]);
+
+  useEffect(() => () => uploadRequest.current?.abort(), []);
 
   function reload() {
     setLoadError("");
@@ -56,26 +58,42 @@ export function ChatImages({ chatId, projectId, onDiscuss, onDeleted, mediaRevis
     }
   }
 
-  function pickFile(event: ChangeEvent<HTMLInputElement>) {
-    const file = event.currentTarget.files?.[0];
+  function pickImages(event: ChangeEvent<HTMLInputElement>) {
+    const selection = prepareChatImageSelection(event.currentTarget.files);
     event.currentTarget.value = "";
-    if (!file) return;
-    setActionError("");
-    if (!isChatImageFile(file)) {
-      setUpload(null);
-      setActionError("Выберите изображение JPEG, PNG или GIF размером до 10 МБ");
-      return;
+    if (selection.uploads.length > 0) {
+      setUploads(selection.uploads);
+      void attach(selection.uploads);
     }
-    const selection = { file, key: crypto.randomUUID() };
-    setUpload(selection);
-    void attach(selection);
+    if (selection.rejected.length > 0) setActionError(`Пропущены файлы «${selection.rejected.join("», «")}». Выберите изображение JPEG, PNG или GIF размером до 10 МБ.`);
   }
 
-  async function attach(selection: PendingUpload) {
-    await mutate(async () => {
-      await uploadChatImage(location, selection.file, selection.key);
-      setUpload(null);
-    }, "Изображение прикреплено");
+  async function attach(selection: ChatImageUpload[]) {
+    if (busy || uploadRequest.current) return;
+    const controller = new AbortController();
+    uploadRequest.current = controller;
+    try {
+      await mutate(async () => {
+        const failed: ChatImageUpload[] = [];
+        let lastError = "";
+        for (const upload of selection) {
+          try {
+            await uploadChatImage(location, upload.file, upload.key, controller.signal);
+          } catch (reason) {
+            failed.push(upload);
+            lastError = errorMessage(reason, "Не удалось прикрепить изображение");
+          }
+          if (controller.signal.aborted) return;
+        }
+        setUploads(failed);
+        if (failed.length > 0) {
+          if (failed.length < selection.length) reload();
+          throw new Error(selection.length === 1 ? lastError : `Не удалось загрузить «${failed.map(upload => upload.file.name).join("», «")}». ${lastError}`);
+        }
+      }, selection.length === 1 ? "Изображение прикреплено" : `Загружено ${selection.length} фото`);
+    } finally {
+      uploadRequest.current = null;
+    }
   }
 
   async function showMore() {
@@ -98,13 +116,13 @@ export function ChatImages({ chatId, projectId, onDiscuss, onDeleted, mediaRevis
       {open ? (
         <div className="pt-2">
           {!onDiscuss ? <label className="inline-flex min-h-11 cursor-pointer items-center rounded-full border border-border px-4 text-sm hover:bg-page focus-within:outline-2 focus-within:outline-focus">
-            <input accept="image/jpeg,image/png,image/gif" aria-label="Прикрепить изображение" className="sr-only" disabled={busy || loadingMore} onChange={pickFile} type="file" />
-            {busy && upload ? "Загружаем…" : "Прикрепить изображение"}
+            <input accept="image/jpeg,image/png,image/gif" aria-label="Прикрепить изображения" className="sr-only" disabled={busy || loadingMore} multiple onChange={pickImages} type="file" />
+            {busy && uploads.length > 0 ? "Загружаем…" : "Прикрепить изображения"}
           </label> : null}
-          {!onDiscuss ? <p className="mt-2 text-xs text-secondary">JPEG, PNG, GIF · до 10 МБ</p> : null}
+          {!onDiscuss ? <p className="mt-2 text-xs text-secondary">JPEG, PNG, GIF · до 10 МБ на файл</p> : null}
           {status ? <p className="mt-3 text-sm" role="status">{status}</p> : null}
-          {actionError ? <p className="mt-3 text-sm text-danger" role="alert">{actionError}</p> : null}
-          {upload && !busy ? <Button className="mt-2" onClick={() => void attach(upload)} type="button" variant="secondary">Повторить загрузку</Button> : null}
+          {actionError ? <p className="mt-3 wrap-anywhere text-sm text-danger" role="alert">{actionError}</p> : null}
+          {uploads.length > 0 && !busy ? <Button className="mt-2" onClick={() => void attach(uploads)} type="button" variant="secondary">Повторить загрузку</Button> : null}
           {loadError ? <div className="mt-3"><p className="text-sm text-danger" role="alert">{loadError}</p><Button onClick={reload} type="button" variant="text">Обновить список</Button></div> : null}
           {!page && !loadError ? <p className="mt-4 text-sm text-secondary" role="status">Загружаем изображения…</p> : null}
           {page?.items.length === 0 ? <p className="mt-4 text-sm text-secondary">Изображений пока нет</p> : null}
